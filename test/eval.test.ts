@@ -75,7 +75,7 @@ describe("init", () => {
     writeFileSync(join(root, "package-lock.json"), "{}");
     expect(detectSetup(root)).toEqual(["npm ci"]);
     init(root);
-    expect(loadConfig(root).eval.setup).toEqual(["npm ci"]);
+    expect(loadConfig(root).headless.setup).toEqual(["npm ci"]);
   });
 });
 
@@ -170,7 +170,7 @@ describe("agentcrew eval", { timeout: 60_000 }, () => {
     expect(run.tasks[0]!.score).toBe(0);
     expect(existsSync(join(run.tasks[0]!.worktree!, "work.js"))).toBe(true);
 
-    writeFileSync(join(root, "crew.config.yaml"), `${read(root, "crew.config.yaml").replace(/^eval:\n {2}setup: .*$/m, 'eval:\n  setup: [\'node -e "process.exit(4)"\']')}`);
+    writeFileSync(join(root, "crew.config.yaml"), `${read(root, "crew.config.yaml").replace(/^headless:\n {2}setup: .*$/m, 'headless:\n  setup: [\'node -e "process.exit(4)"\']')}`);
     run = await runEval(root, loadConfig(root), { now, hooksCommand: "node x.js" });
     expect(run.id).toBe("2026-12-02T10-00-00-2");
     expect(run.tasks[0]).toMatchObject({ status: "setup-error" });

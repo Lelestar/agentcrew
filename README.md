@@ -11,6 +11,7 @@ You describe roles, models and proof commands in one config file. agentcrew writ
 - **Guardrails and proofs.** Agents cannot edit protected paths, and cannot say "done" while your tests are red.
 - **Cross-model review.** Codex reviews Claude's work and Claude reviews Codex's.
 - **Team memory.** Failed commands and reviewer feedback become short lessons, loaded into every new session.
+- **Team runner.** One command runs the whole graph: a router, a lead that writes briefs, workers in parallel, the cross-model critic, and a scribe. The result lands on a branch for you to merge.
 - **Exam.** Golden tasks from your project score the team over time, so you can tell whether a change made it better.
 
 ## Quick start
@@ -26,6 +27,7 @@ Before `sync`, check the proof commands in `crew.config.yaml`. Then work in Clau
 
 | Command | What it does |
 |---|---|
+| `agentcrew run "<task>"` | The whole team on one task. The result is a new branch `crew/<run>`. |
 | `agentcrew review` | Runs the proofs, then asks the other provider to ACCEPT or REJECT your uncommitted changes. |
 | `agentcrew close` | Turns recent failures and reviewer lessons into rules in `team/lessons.md`. |
 | `agentcrew lessons list\|retire` | Shows which lessons reviews still find relevant, and retires the stale ones. |
@@ -35,13 +37,14 @@ Before `sync`, check the proof commands in `crew.config.yaml`. Then work in Clau
 
 - [How it works](docs/how-it-works.md): files you edit, files generated, hooks, team memory.
 - [Configuration](docs/configuration.md): models, roles, proofs, hooks, guardrails.
+- [Team runner](docs/run.md): `run`, the graph, budgets, the result branch.
 - [Review and lessons](docs/review-and-lessons.md): `review`, `close`, `lessons`.
 - [Golden-task exam](docs/eval.md): writing tasks, `eval`, the scoreboard and what its costs mean.
 - [Harness notes](docs/harnesses.md): Claude Code and Codex specifics, Windows, desktop apps, tested versions.
 
 ## Status
 
-Early (0.3), tested on Windows with Claude Code and the Codex CLI. Next: a headless runner for the whole graph (0.4), then a weekly tuning loop that A/B-tests team changes with `eval` (0.5). See the [changelog](CHANGELOG.md).
+Early (0.4), tested on Windows with Claude Code and the Codex CLI. Next: the weekly tuning loop, which A/B-tests one team change at a time with `eval` (0.5). See the [changelog](CHANGELOG.md).
 
 ## Credits
 

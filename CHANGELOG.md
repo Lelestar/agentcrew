@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.0
+
+- `agentcrew run`: the team graph of the method. A router, the lead's briefs (owns / must not touch / done means), workers in parallel worktrees, join, cross-model critic with fixes routed to the owners, and the scribe. The result is one commit on a new branch, with a report in `team/runs/`.
+- Time and token budgets for a run, `--plan` to stop after the briefs.
+- `agentcrew eval --runner` scores the graph instead of one lead session.
+- New `router` role (`mode: headless`: used only by `run`, no native file).
+- Config: `eval.setup`, `eval.allow_shell`, `eval.trust_codex_hooks` and `eval.codex_sandbox` move to `headless.*`, shared by `run` and `eval`.
+
 ## 0.3.0
 
 - `agentcrew eval`: golden tasks run in throwaway worktrees with the current team, graded item by item by the other provider. Each run writes a report to `evals/results/` and a row to `team/scoreboard.md`.
@@ -22,5 +30,4 @@
 
 ## Next
 
-- 0.4: headless runner for the whole graph (`agentcrew run`), with worktrees and budgets.
 - 0.5: weekly tuning loop (`agentcrew propose`), A/B-tested with `eval`.

@@ -10,7 +10,8 @@ describe("config", () => {
   it("fills every default from a minimal file", () => {
     const cfg = parseConfig({ version: 1 });
     expect(cfg.harnesses).toEqual(["claude-code", "codex"]);
-    expect(Object.keys(cfg.roles)).toEqual(["lead", "worker", "critic", "scribe", "grader"]);
+    expect(Object.keys(cfg.roles)).toEqual(["router", "lead", "worker", "critic", "scribe", "grader"]);
+    expect(cfg.run).toMatchObject({ timeout_min: 60, max_briefs: 5, close: true, branch_prefix: "crew/" });
     expect(cfg.hooks.verify_before_stop).toMatchObject({ enabled: true, max_attempts: 3, timeout_s: 300 });
     expect(cfg.memory.dir).toBe("team");
     expect(cfg.guardrails.protected_paths).toContain("evals/**");

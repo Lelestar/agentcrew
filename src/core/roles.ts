@@ -1,7 +1,7 @@
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 import { parse as parseYaml } from "yaml";
-import { type Config, type Effort, type HarnessId, type RoleConfig, roleMode } from "./config.js";
+import { type Config, type Effort, type HarnessId, type RoleConfig, type RoleMode, roleMode } from "./config.js";
 import { resolveProofCommand } from "./proof.js";
 
 export const CREW_DIR = ".crew";
@@ -10,7 +10,7 @@ export interface RoleIR {
   name: string;
   description: string;
   prompt: string;
-  mode: "main" | "subagent";
+  mode: RoleMode;
   config: RoleConfig;
   /** Model per harness (undefined = inherit) and effort, resolved from the alias. */
   model: Partial<Record<HarnessId, string>>;

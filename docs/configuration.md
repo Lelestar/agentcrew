@@ -10,6 +10,7 @@ models:
   cheap:  { claude-code: haiku, effort: low }
 
 roles:
+  router: { mode: headless, model: cheap, access: readonly }   # headless = only used by agentcrew run
   lead:   { mode: main, model: strong, max_files: 1 }   # main = written into AGENTS.md for the main session
   worker: { model: cheap, isolation: worktree }
   critic: { model: strong, access: readonly, harness: other }   # other = a different provider than the one that wrote the code
@@ -40,7 +41,9 @@ The proofs decide whether work is done: the stop hook, `review` and `eval` all r
 | `memory` | | `max_active_lessons`, `max_new_per_run`, `retire_after_days`. |
 | `review` | | `role` (default `critic`), `run_proofs`, `timeout_s`, `max_diff_kb`. |
 | `close` | | `role` (default `scribe`), `timeout_s`, `since_days`. |
-| `eval` | | `setup`, `timeout_min`, `allow_shell`, `trust_codex_hooks`, `codex_sandbox`. See [golden-task exam](eval.md). |
+| `headless` | | Agents agentcrew starts itself (`run`, `eval`): `setup` (dependency install in each fresh worktree, guessed by `init`), `allow_shell`, `trust_codex_hooks`, `codex_sandbox`. |
+| `run` | | `timeout_min`, `max_tokens`, `max_briefs`, `close`, `branch_prefix`. See [team runner](run.md). |
+| `eval` | | `timeout_min`, `dir`, `results_dir`. See [golden-task exam](eval.md). |
 | `binaries.<harness>` | `PATH` lookup | Path to the `claude` or `codex` executable for the whole team. On one machine only, use `AGENTCREW_CLAUDE_BIN` / `AGENTCREW_CODEX_BIN`. |
 
 After editing the config or a role, run `agentcrew sync`.

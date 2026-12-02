@@ -37,15 +37,30 @@ export function fakeClis() {
     calls: (): string[] => (existsSync(join(log, "calls.txt")) ? read("calls.txt").trim().split("\n").filter(Boolean) : []),
     call: (k: string) => JSON.parse(read(`${k}-call.json`)) as FakeCall,
     prompt: (k: string) => read(`${k}-prompt.txt`),
+    /** Every call in order, with the FAKE_SCRIPT rule that answered it. */
+    history: (): { key: string; rule: string | null; cwd: string; prompt: string }[] =>
+      existsSync(join(log, "calls.jsonl")) ? read("calls.jsonl").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l)) : [],
   };
 }
 
 /** The JSON the fake reviewer / scribe / grader answers with. */
 export const answer = (a: object) => vi.stubEnv("FAKE_ANSWER", JSON.stringify(a));
 
+export interface FakeRule {
+  match: string;
+  edit?: boolean;
+  if_file?: string;
+  unless_file?: string;
+  answer?: unknown;
+  write?: Record<string, string>;
+}
+
+/** Scripts several fake agents at once (see fake-cli.mjs). */
+export const script = (rules: FakeRule[]) => vi.stubEnv("FAKE_SCRIPT", JSON.stringify(rules));
+
 /** Tests may run inside Claude Code or Codex: never let the real session leak into harness detection or hooks. */
 export function cleanHarnessEnv(): void {
-  for (const k of ["CLAUDECODE", "CODEX_THREAD_ID", "CODEX_SESSION_ID", "AGENTCREW_NESTED", "FAKE_EXIT", "FAKE_AGENT_WRITE", "FAKE_ANSWER_EDIT", "FAKE_AGENT_WORKTREE"]) vi.stubEnv(k, undefined);
+  for (const k of ["CLAUDECODE", "CODEX_THREAD_ID", "CODEX_SESSION_ID", "AGENTCREW_NESTED", "FAKE_EXIT", "FAKE_AGENT_WRITE", "FAKE_ANSWER_EDIT", "FAKE_AGENT_WORKTREE", "FAKE_SCRIPT"]) vi.stubEnv(k, undefined);
 }
 
 const dirs: string[] = [];

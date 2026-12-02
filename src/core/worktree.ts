@@ -1,40 +1,45 @@
 import { cpSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { applyChanges, computeChanges, planAll } from "../generate/sync.js";
 import { type Config, findConfigFile, loadConfig } from "./config.js";
 import { git } from "./git.js";
 import { CREW_DIR } from "./roles.js";
 import { STATE_DIR } from "./state.js";
 
-export interface EvalWorktree {
+/** A throwaway git worktree outside the project, where agentcrew's own agents work (`run`, `eval`). */
+export interface TeamWorktree {
   dir: string;
+  /** The revision asked for, and the commit it resolved to. */
   base: string;
-  /** Set by freezeEvalWorktree. */
+  baseCommit: string;
+  /** Set by freezeWorktree: the team setup on top of base. Agents' work is the diff from here. */
   setupCommit?: string;
 }
 
-const IDENTITY = ["-c", "user.name=agentcrew", "-c", "user.email=agentcrew@localhost"];
+export const AGENTCREW_IDENTITY = ["-c", "user.name=agentcrew", "-c", "user.email=agentcrew@localhost"];
 
 /**
- * Creates a throwaway git worktree (outside the project) at `base`, with the *current* team setup on top:
- * crew config, .crew/ and the active lessons are copied from the working tree, the native files are regenerated,
- * and the golden tasks and eval results are removed so the agent cannot read the checklists.
- * Hooks call `hooksCommand`, so the worktree needs no install of agentcrew.
+ * Creates a worktree at `base`, with the *current* team setup on top: crew config, .crew/ and the active
+ * lessons are copied from the working tree, the native files are regenerated, and the golden tasks and eval
+ * results are removed so no agent reads the checklists. Hooks call `hooksCommand`, so the worktree needs no
+ * install of agentcrew.
  */
-export function createEvalWorktree(root: string, cfg: Config, opts: { base?: string; hooksCommand: string }): EvalWorktree {
+export function createTeamWorktree(root: string, cfg: Config, opts: { base?: string; hooksCommand: string; purpose: "eval" | "run" }): TeamWorktree {
   const base = opts.base ?? "HEAD";
   const rev = git(root, ["rev-parse", "--verify", "--quiet", `${base}^{commit}`]);
   if (!rev.ok) throw new Error(`git: unknown revision '${base}'`);
-  const parent = mkdtempSync(join(tmpdir(), "agentcrew-eval-"));
+  const baseCommit = rev.out.trim();
+  const parent = mkdtempSync(join(tmpdir(), `agentcrew-${opts.purpose}-`));
   const dir = join(parent, basename(root) || "repo");
-  const add = git(root, ["worktree", "add", "--detach", dir, rev.out.trim()]);
+  const add = git(root, ["worktree", "add", "--detach", dir, baseCommit]);
   if (!add.ok) {
     rmSync(parent, { recursive: true, force: true });
     throw new Error(`git worktree add failed: ${add.err}`);
   }
+  const wt: TeamWorktree = { dir, base, baseCommit };
   try {
-    // 1. Current team setup over the task's starting code.
+    // 1. Current team setup over the starting code.
     const configFile = findConfigFile(root);
     if (configFile) cpSync(configFile, join(dir, basename(configFile)));
     if (existsSync(join(root, CREW_DIR))) {
@@ -50,33 +55,43 @@ export function createEvalWorktree(root: string, cfg: Config, opts: { base?: str
     // 2. Native files for that setup, with hooks pointing at this agentcrew.
     const wcfg = loadConfig(dir);
     wcfg.hooks.command = opts.hooksCommand;
+    delete wcfg.hooks.command_windows;
     const planned = planAll(dir, wcfg);
     applyChanges(dir, planned, computeChanges(dir, planned));
-    return { dir, base };
+    return wt;
   } catch (e) {
-    removeEvalWorktree(root, { dir, base });
+    removeTeamWorktree(root, wt);
     throw e;
   }
 }
 
 /**
  * Commits everything in the worktree (team setup, dependency install artifacts that are not ignored),
- * so the agent's work is exactly the diff from the returned commit.
+ * so the agents' work is exactly the diff from the returned commit.
  */
-export function freezeEvalWorktree(wt: EvalWorktree): string {
+export function freezeWorktree(wt: TeamWorktree): string {
   git(wt.dir, ["add", "-A"]);
-  const commit = git(wt.dir, [...IDENTITY, "commit", "-q", "--no-verify", "--allow-empty", "-m", "agentcrew eval: team setup"]);
-  if (!commit.ok) throw new Error(`git commit in the eval worktree failed: ${commit.err}`);
+  const commit = git(wt.dir, [...AGENTCREW_IDENTITY, "commit", "-q", "--no-verify", "--allow-empty", "-m", "agentcrew: team setup"]);
+  if (!commit.ok) throw new Error(`git commit in the worktree failed: ${commit.err}`);
   wt.setupCommit = git(wt.dir, ["rev-parse", "HEAD"]).out.trim();
   return wt.setupCommit;
 }
 
+/** Another worktree at the frozen setup commit, next to `wt` (one per parallel worker). */
+export function addSiblingWorktree(wt: TeamWorktree, name: string): string {
+  if (!wt.setupCommit) throw new Error("freeze the worktree before adding siblings");
+  const dir = join(dirname(wt.dir), name.replace(/[^\w.-]+/g, "_"));
+  const add = git(wt.dir, ["worktree", "add", "--detach", dir, wt.setupCommit]);
+  if (!add.ok) throw new Error(`git worktree add failed: ${add.err}`);
+  return dir;
+}
+
 /**
- * Worktrees the agent's own tools created during the task (Claude Code puts subagent worktrees under the
- * main checkout's .claude/worktrees/, with a branch). Recognised by descending from the eval's setup commit,
- * so worktrees the user creates meanwhile are never touched.
+ * Worktrees created from the frozen setup during the work: workers' siblings, and the ones Claude Code puts
+ * under the main checkout's .claude/worktrees/ for subagents (with a branch). Recognised by descending from
+ * the setup commit, so worktrees the user creates meanwhile are never touched.
  */
-export function derivedWorktrees(root: string, wt: EvalWorktree): { path: string; branch?: string }[] {
+export function derivedWorktrees(root: string, wt: TeamWorktree): { path: string; branch?: string }[] {
   if (!wt.setupCommit) return [];
   const out: { path: string; branch?: string }[] = [];
   const same = (a: string, b: string) => a.replace(/\\/g, "/").toLowerCase() === b.replace(/\\/g, "/").toLowerCase();
@@ -90,12 +105,13 @@ export function derivedWorktrees(root: string, wt: EvalWorktree): { path: string
   return out;
 }
 
-export function removeEvalWorktree(root: string, wt: EvalWorktree): void {
+/** Removes the worktree and the ones derived from it. A branch checked out in `wt` itself is kept. */
+export function removeTeamWorktree(root: string, wt: TeamWorktree): void {
   for (const d of derivedWorktrees(root, wt)) {
     git(root, ["worktree", "remove", "--force", d.path]);
     if (d.branch) git(root, ["branch", "-D", d.branch]);
   }
   git(root, ["worktree", "remove", "--force", wt.dir]);
-  rmSync(join(wt.dir, ".."), { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  rmSync(dirname(wt.dir), { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   git(root, ["worktree", "prune"]);
 }

@@ -51,4 +51,8 @@ On Windows 11, with Claude Code 2.1.334 and Codex CLI 0.173:
   - Claude team (Opus lead), graded by Codex: 10/10 in 99 s, with one cross-model review.
   - Codex team, graded by Claude: 8/10 over three runs. Each time, Codex claimed tests it had not written, and the grader caught it in the diff.
 
+- **Run.** Claude team (Opus lead, Haiku router and workers) with Codex as critic:
+  - A median function plus a small CLI, with tests: the lead wrote one brief, since the two parts share `test.js`. Codex rejected twice (blank arguments read as 0, CLI tests that could not catch swapped fields). The worker fixed both and the third review accepted. 3 min 21 s, 8 agent runs. The scribe turned the two rejections into lessons.
+  - Two independent parts (a function with its tests, and a README): two briefs, both workers in parallel, accepted at the first review. 61 s, 4 agent runs.
+
 CI runs the test suite on Ubuntu, Windows and macOS.

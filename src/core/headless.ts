@@ -1,6 +1,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { getAdapter, resolveBinary } from "../adapters/index.js";
 import type { HeadlessRequest, Usage } from "../adapters/types.js";
 import type { Config, Effort, HarnessId } from "./config.js";
@@ -99,4 +100,20 @@ export async function runHeadless<T>(
   } catch (e) {
     return { ...r, ok: false, error: `${name} answered with unexpected JSON: ${(e as Error).message}` };
   }
+}
+
+/** Request fields for an agent that edits files without a human (`run`, `eval`), from `headless` in the config. */
+export function headlessEdit(cfg: Config): Pick<HeadlessRequest, "tools" | "allowShell" | "trustProjectHooks" | "fullAccess"> {
+  return {
+    tools: "edit",
+    allowShell: cfg.headless.allow_shell,
+    trustProjectHooks: cfg.headless.trust_codex_hooks,
+    fullAccess: cfg.headless.codex_sandbox === "danger-full-access",
+  };
+}
+
+/** How hooks in agentcrew's own worktrees call this agentcrew, so the worktrees need no install of it. */
+export function selfCommand(): string {
+  const cli = fileURLToPath(new URL("../cli.js", import.meta.url)).replace(/\\/g, "/");
+  return `node "${cli}"`;
 }

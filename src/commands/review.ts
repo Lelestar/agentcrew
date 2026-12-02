@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { Usage } from "../adapters/types.js";
 import { type Config, ConfigError, detectCurrentHarness, HARNESS_IDS, type HarnessId, resolveRoleHarness } from "../core/config.js";
 import { diffForReview, type ReviewDiff, requireGitRepo } from "../core/git.js";
 import { roleModel, runHeadless } from "../core/headless.js";
@@ -70,6 +71,9 @@ export interface ReviewReport {
   lesson?: string;
   proofs: ProofResult[];
   error?: string;
+  /** What the reviewer CLI consumed (absent when no model was called). */
+  usage?: Usage;
+  durationMs?: number;
 }
 
 function pickReviewer(cfg: Config, roleName: string, via: string | undefined, env: NodeJS.ProcessEnv): { reviewer: HarnessId; from?: HarnessId } {
@@ -160,7 +164,8 @@ export async function review(root: string, cfg: Config, opts: ReviewOptions = {}
     (v) => AnswerSchema.parse(v),
     cfg.review.timeout_s * 1000,
   );
-  if (!outcome.ok) return { verdict: "ERROR", source: "model", reviewer, model, summary: "The review could not run.", issues: [], proofs, error: outcome.error };
+  const spent = { ...(outcome.usage ? { usage: outcome.usage } : {}), durationMs: outcome.durationMs };
+  if (!outcome.ok) return { verdict: "ERROR", source: "model", reviewer, model, summary: "The review could not run.", issues: [], proofs, error: outcome.error, ...spent };
 
   const a = outcome.value;
   const lesson = a.verdict === "REJECT" && a.lesson?.trim() ? a.lesson.trim() : undefined;
@@ -176,7 +181,7 @@ export async function review(root: string, cfg: Config, opts: ReviewOptions = {}
     ...(lesson ? { lesson } : {}),
     lessons_relevant: [...new Set(a.lessons_relevant)].map((n) => lessons[n - 1]).filter((l): l is string => !!l),
   });
-  return { verdict: a.verdict, source: "model", reviewer, model, summary: a.summary, issues: a.verdict === "REJECT" ? a.issues : [], lesson, proofs };
+  return { verdict: a.verdict, source: "model", reviewer, model, summary: a.summary, issues: a.verdict === "REJECT" ? a.issues : [], lesson, proofs, ...spent };
 }
 
 export function formatReview(r: ReviewReport, cfg: Config, displayName: (h: HarnessId) => string): string {

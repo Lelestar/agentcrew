@@ -70,7 +70,7 @@ export function init(root: string): InitResult {
     const rel = relative(TEMPLATES_DIR, abs).split(sep).join("/");
     let content = readFileSync(abs, "utf8");
     if (rel === "crew.config.yaml") {
-      content = content.replace("{{proof}}", proofYaml).replace("proof:\n  []", "proof: []").replace("{{eval_setup}}", setupYaml);
+      content = content.replace("{{proof}}", proofYaml).replace("proof:\n  []", "proof: []").replace("{{setup}}", setupYaml);
     }
     files[targetPath(rel)] = content;
   }

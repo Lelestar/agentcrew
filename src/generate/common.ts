@@ -127,7 +127,7 @@ export function delegatedPrompt(role: RoleIR, cfg: Config, harness: HarnessId): 
 
 function roleLine(role: RoleIR, cfg: Config): string {
   const bits: string[] = [];
-  bits.push(role.mode === "main" ? "main session" : `subagent \`${role.name}\``);
+  bits.push(role.mode === "main" ? "main session" : role.mode === "headless" ? `only in \`${cfg.hooks.command} run\`` : `subagent \`${role.name}\``);
   if (role.config.access !== "edit") bits.push(role.config.access);
   if (role.name === cfg.review.role && role.config.harness !== "same") bits.push(`cross-model: runs \`${cfg.hooks.command} review\` on the other provider`);
   else if (role.config.harness === "other") bits.push("cross-model: preferably run by a different provider than the one that wrote the code");

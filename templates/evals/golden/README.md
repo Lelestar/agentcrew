@@ -10,7 +10,7 @@ Use the `write-golden-task` skill to draft one, then save it yourself. One file 
 ```markdown
 ---
 base: a1b2c3d        # optional: the commit the task starts from (default: HEAD)
-setup: [npm ci]      # optional: replaces eval.setup for this task
+setup: [npm ci]      # optional: replaces headless.setup for this task
 timeout_min: 20      # optional: replaces eval.timeout_min
 ---
 # Add a --json flag to the export command

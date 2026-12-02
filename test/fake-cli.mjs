@@ -1,8 +1,11 @@
 // Stands in for `claude` / `codex` in tests. Records what it was given and answers with $FAKE_ANSWER
 // (or, for a session that may edit files, writes $FAKE_AGENT_WRITE and answers $FAKE_ANSWER_EDIT).
+// $FAKE_SCRIPT (JSON array) scripts several agents: the first rule whose `match` is in the prompt (and whose
+// `edit`, if given, matches the session, and whose `if_file` / `unless_file` exists / does not exist) answers
+// `answer` and writes the files in `write` (path → content).
 import { execFileSync } from "node:child_process";
-import { appendFileSync, copyFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 
 const args = process.argv.slice(2);
 const prompt = readFileSync(0, "utf8");
@@ -10,18 +13,29 @@ const log = process.env.FAKE_LOG_DIR;
 const kind = args[0] === "exec" ? "codex" : "claude";
 const edit = args.includes("acceptEdits") || args.includes("workspace-write");
 const key = edit ? `${kind}-edit` : kind;
+const rules = process.env.FAKE_SCRIPT ? JSON.parse(process.env.FAKE_SCRIPT) : [];
+const rule = rules.find(
+  (r) => prompt.includes(r.match) && (r.edit === undefined || r.edit === edit) && (!r.if_file || existsSync(r.if_file)) && (!r.unless_file || !existsSync(r.unless_file)),
+);
 if (log) {
   writeFileSync(join(log, `${key}-prompt.txt`), prompt);
   const seen = { evals: existsSync("evals/golden"), lessons: existsSync("team/lessons.md") ? readFileSync("team/lessons.md", "utf8") : null };
   writeFileSync(join(log, `${key}-call.json`), JSON.stringify({ args, nested: process.env.AGENTCREW_NESTED ?? null, cwd: process.cwd(), seen }));
   appendFileSync(join(log, "calls.txt"), `${key}\n`);
+  appendFileSync(join(log, "calls.jsonl"), `${JSON.stringify({ key, rule: rule?.match ?? null, cwd: process.cwd(), prompt })}\n`);
 }
 if (process.env.FAKE_EXIT) {
   process.stderr.write("fake failure: not logged in\n");
   process.exit(Number(process.env.FAKE_EXIT));
 }
 let answer = process.env.FAKE_ANSWER ?? "{}";
-if (edit) {
+if (rule) {
+  for (const [path, content] of Object.entries(rule.write ?? {})) {
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, content);
+  }
+  answer = typeof rule.answer === "string" ? rule.answer : JSON.stringify(rule.answer ?? (edit ? "done" : {}));
+} else if (edit) {
   if (process.env.FAKE_AGENT_WRITE) writeFileSync(process.env.FAKE_AGENT_WRITE, "export const work = 1;\n");
   if (process.env.FAKE_AGENT_WORKTREE) {
     // Like Claude Code for a subagent with isolation: worktree, under the *main* checkout.

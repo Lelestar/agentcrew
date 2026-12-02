@@ -8,7 +8,7 @@ import { splitFrontmatter } from "./roles.js";
  *
  *   ---
  *   base: v1.4.0          # optional: git revision the task starts from (default HEAD)
- *   setup: [npm ci]       # optional: replaces eval.setup for this task
+ *   setup: [npm ci]       # optional: replaces headless.setup for this task
  *   timeout_min: 20       # optional
  *   ---
  *   # Title

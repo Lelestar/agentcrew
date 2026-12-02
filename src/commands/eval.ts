@@ -1,18 +1,18 @@
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import type { Usage } from "../adapters/types.js";
 import { type Config, ConfigError, HARNESS_IDS, type HarnessId, resolveRoleHarness, roleMode } from "../core/config.js";
 import { readText } from "../core/fsutil.js";
 import { diffForReview, requireGitRepo } from "../core/git.js";
 import { type GoldenTask, loadGoldenTasks } from "../core/golden.js";
-import { roleModel, runAgent, runHeadless } from "../core/headless.js";
+import { headlessEdit, roleModel, runAgent, runHeadless, selfCommand } from "../core/headless.js";
 import { changelogPath, readJsonl, type ReviewEntry, reviewsPath } from "../core/memory.js";
 import { formatProofFailure, type ProofResult, runProofs } from "../core/proof.js";
 import { loadTeam } from "../core/roles.js";
-import { createEvalWorktree, type EvalWorktree, freezeEvalWorktree, removeEvalWorktree } from "../core/worktree.js";
+import { createTeamWorktree, freezeWorktree, removeTeamWorktree, type TeamWorktree } from "../core/worktree.js";
 import { runtimePaths } from "../hooks/handlers.js";
+import { Budget, newRunReport, type RunKind, type RunStatus, runGraph } from "./run.js";
 
 export interface ItemResult {
   n: number;
@@ -40,6 +40,8 @@ export interface TaskResult {
   items?: ItemResult[];
   note?: string;
   worktree?: string;
+  /** With --runner: how the graph went. */
+  runner?: { kind?: RunKind; status: RunStatus; briefs: number; agents: number };
 }
 
 export interface EvalRun {
@@ -61,6 +63,8 @@ export interface EvalOptions {
   now?: Date;
   /** Command the eval worktrees' hooks call. Default: this agentcrew, run by node. */
   hooksCommand?: string;
+  /** Run the whole team graph (agentcrew run) instead of one lead session. */
+  runner?: boolean;
   onProgress?: (line: string) => void;
 }
 
@@ -96,11 +100,6 @@ export function isoWeek(d: Date): string {
   const yearStart = new Date(Date.UTC(t.getUTCFullYear(), 0, 1));
   const week = Math.ceil(((t.getTime() - yearStart.getTime()) / 86_400_000 + 1) / 7);
   return `${t.getUTCFullYear()}-W${String(week).padStart(2, "0")}`;
-}
-
-function defaultHooksCommand(): string {
-  const cli = fileURLToPath(new URL("../cli.js", import.meta.url)).replace(/\\/g, "/");
-  return `node "${cli}"`;
 }
 
 export function agentPrompt(task: GoldenTask): string {
@@ -147,9 +146,9 @@ async function runTask(root: string, cfg: Config, task: GoldenTask, harness: Har
   const result: TaskResult = { task: task.name, title: task.title, status: "done", harness, ...(model ? { model } : {}) };
   if (task.problems.length) return { ...result, status: "invalid", error: task.problems.join("; ") };
 
-  let wt: EvalWorktree;
+  let wt: TeamWorktree;
   try {
-    wt = createEvalWorktree(root, cfg, { base: task.base, hooksCommand: opts.hooksCommand ?? defaultHooksCommand() });
+    wt = createTeamWorktree(root, cfg, { base: task.base, hooksCommand: opts.hooksCommand ?? selfCommand(), purpose: "eval" });
   } catch (e) {
     return { ...result, status: "setup-error", error: (e as Error).message };
   }
@@ -157,36 +156,42 @@ async function runTask(root: string, cfg: Config, task: GoldenTask, harness: Har
     const r = await workAndGrade(root, cfg, task, wt, result, opts);
     return opts.keep ? { ...r, worktree: wt.dir } : r;
   } finally {
-    if (!opts.keep) removeEvalWorktree(root, wt);
+    if (!opts.keep) removeTeamWorktree(root, wt);
   }
 }
 
-async function workAndGrade(root: string, cfg: Config, task: GoldenTask, wt: EvalWorktree, result: TaskResult, opts: EvalOptions): Promise<TaskResult> {
+async function workAndGrade(root: string, cfg: Config, task: GoldenTask, wt: TeamWorktree, result: TaskResult, opts: EvalOptions): Promise<TaskResult> {
   const { harness, model } = result;
   const lead = leadRole(cfg);
   const effort = lead ? roleModel(cfg, lead, harness).effort : undefined;
 
   // 0. Dependencies, then freeze: the agent's work is exactly the diff from this commit.
-  const setup = task.setup ?? cfg.eval.setup;
+  const setup = task.setup ?? cfg.headless.setup;
   if (setup.length) {
     opts.onProgress?.(`  setup: ${setup.length} command(s)`);
     const s = await runProofs(setup, { cwd: wt.dir, budgetMs: 20 * 60_000, tailLines: 20 });
     if (s.some((r) => !r.ok)) return { ...result, status: "setup-error", error: `setup failed:\n${formatProofFailure(s)}` };
   }
-  const setupCommit = freezeEvalWorktree(wt);
+  const setupCommit = freezeWorktree(wt);
 
-  // 1. The team does the task, with its hooks, in the throwaway worktree.
-  opts.onProgress?.(`  agent: ${harness}${model ? ` (${model})` : ""} working…`);
-  const timeoutMs = (task.timeoutMin ?? cfg.eval.timeout_min) * 60_000;
-  const agent = await runAgent(
-    cfg,
-    harness,
-    { cwd: wt.dir, prompt: agentPrompt(task), model, effort, tools: "edit", allowShell: cfg.eval.allow_shell, trustProjectHooks: cfg.eval.trust_codex_hooks, fullAccess: cfg.eval.codex_sandbox === "danger-full-access" },
-    timeoutMs,
-    { nested: false },
-  );
-  Object.assign(result, { duration_s: Math.round(agent.durationMs / 1000), ...(agent.usage ? { usage: agent.usage } : {}) });
-  if (!agent.ok) Object.assign(result, { status: "agent-error", error: agent.error });
+  // 1. The team does the task, with its hooks, in the throwaway worktree: one lead session, or the whole graph.
+  const timeoutMin = task.timeoutMin ?? cfg.eval.timeout_min;
+  let agentSummary: string | undefined;
+  if (opts.runner) {
+    const report = newRunReport(`eval-${task.name}`, task.prompt, harness, new Date());
+    const started = Date.now();
+    await runGraph({ cfg, wt, task: task.prompt, lead: harness, budget: new Budget(timeoutMin, cfg.run.max_tokens, started), report, workerDirs: [], onProgress: (l) => opts.onProgress?.(`  ${l}`) });
+    result.runner = { kind: report.kind, status: report.status, briefs: report.briefs.length, agents: report.steps.length };
+    Object.assign(result, { duration_s: Math.round((Date.now() - started) / 1000), usage: report.usage });
+    if (report.status === "error" || report.status === "budget") Object.assign(result, { status: "agent-error", error: report.error });
+    agentSummary = [report.plan?.summary, ...report.briefs.map((b) => b.report && `${b.id}: ${b.report}`)].filter(Boolean).join("\n\n") || undefined;
+  } else {
+    opts.onProgress?.(`  agent: ${harness}${model ? ` (${model})` : ""} working…`);
+    const agent = await runAgent(cfg, harness, { cwd: wt.dir, prompt: agentPrompt(task), model, effort, ...headlessEdit(cfg) }, timeoutMin * 60_000, { nested: false });
+    Object.assign(result, { duration_s: Math.round(agent.durationMs / 1000), ...(agent.usage ? { usage: agent.usage } : {}) });
+    if (agent.ok) agentSummary = agent.value;
+    else Object.assign(result, { status: "agent-error", error: agent.error });
+  }
 
   // 2. Facts: what changed (before the proofs, which may leave artifacts), the proofs, the team's own reviews.
   const diff = diffForReview(wt.dir, { base: setupCommit, ignore: runtimePaths(cfg), maxBytes: cfg.review.max_diff_kb * 1024 });
@@ -210,7 +215,7 @@ async function workAndGrade(root: string, cfg: Config, task: GoldenTask, wt: Eva
     grader,
     {
       cwd: wt.dir,
-      prompt: gradePrompt(rolePrompt, task, { proofs, diff: diff.text, truncated: diff.truncated, agentSummary: agent.ok ? agent.value : undefined }),
+      prompt: gradePrompt(rolePrompt, task, { proofs, diff: diff.text, truncated: diff.truncated, agentSummary }),
       model: g.model,
       effort: g.effort,
       schema: GRADE_JSON_SCHEMA,

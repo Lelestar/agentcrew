@@ -15,6 +15,7 @@ models:
 #   access:  edit | readonly | memory-only
 #   harness: same | other (a different provider than the one that did the work) | claude-code | codex
 roles:
+  router: { mode: headless, model: cheap, access: readonly }   # agentcrew run: question, small fix or feature?
   lead:   { mode: main, model: strong, access: edit, max_files: 1 }
   worker: { model: cheap, access: edit, isolation: worktree, parallel: 3 }
   critic: { model: strong, access: readonly, harness: other }
@@ -41,9 +42,16 @@ memory:
 loops:
   fix_rounds: 2
 
-# Golden-task exam (`agentcrew eval`). Each task runs in a throwaway git worktree outside the project.
+# Agents that agentcrew starts itself (`run`, `eval`) work in throwaway git worktrees outside the project.
+headless:
+  setup: {{setup}}   # run in each fresh worktree before an agent starts (install dependencies)
+
+# `agentcrew run "<task>"`: router, lead's briefs, workers in parallel, critic, scribe; the result is a new branch.
+run:
+  timeout_min: 60
+
+# Golden-task exam (`agentcrew eval`).
 eval:
-  setup: {{eval_setup}}   # run in each fresh worktree before the agent starts (install dependencies)
   timeout_min: 30
 
 guardrails:

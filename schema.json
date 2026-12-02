@@ -81,6 +81,11 @@
     },
     "roles": {
       "default": {
+        "router": {
+          "mode": "headless",
+          "model": "cheap",
+          "access": "readonly"
+        },
         "lead": {
           "mode": "main",
           "model": "strong",
@@ -125,11 +130,12 @@
             "type": "string"
           },
           "mode": {
-            "description": "main = instructions for the main session (written into AGENTS.md); subagent = generated as a native subagent. Default: main for 'lead', subagent otherwise.",
+            "description": "main = instructions for the main session (written into AGENTS.md); subagent = generated as a native subagent; headless = used only by `agentcrew run`, no native file. Default: main for 'lead', headless for 'router', subagent otherwise.",
             "type": "string",
             "enum": [
               "main",
-              "subagent"
+              "subagent",
+              "headless"
             ]
           },
           "model": {
@@ -166,7 +172,7 @@
             ]
           },
           "parallel": {
-            "description": "Max instances in parallel (used by the headless runner).",
+            "description": "Max instances in parallel (`agentcrew run`).",
             "type": "integer",
             "exclusiveMinimum": 0,
             "maximum": 9007199254740991
@@ -416,23 +422,14 @@
       },
       "additionalProperties": false
     },
-    "eval": {
+    "headless": {
+      "description": "Agents that agentcrew starts itself, without a human: `run` and `eval`.",
       "default": {},
       "type": "object",
       "properties": {
-        "dir": {
-          "default": "evals/golden",
-          "description": "Folder of the golden tasks (one markdown file each; README.md and files starting with _ are skipped).",
-          "type": "string"
-        },
-        "results_dir": {
-          "default": "evals/results",
-          "description": "Where `agentcrew eval` writes one JSON report per run.",
-          "type": "string"
-        },
         "setup": {
           "default": [],
-          "description": "Commands run in each fresh worktree before the agent starts, e.g. installing dependencies.",
+          "description": "Commands run in each fresh worktree before an agent starts, e.g. installing dependencies.",
           "type": "array",
           "items": {
             "anyOf": [
@@ -469,30 +466,83 @@
             ]
           }
         },
-        "timeout_min": {
-          "default": 30,
-          "description": "Time limit for the agent on one task.",
-          "type": "number",
-          "exclusiveMinimum": 0
-        },
         "allow_shell": {
           "default": true,
-          "description": "Let the agent run shell commands without asking (Claude Code). The worktree is a throwaway copy.",
+          "description": "Let agents run shell commands without asking (Claude Code). They work in throwaway worktrees.",
           "type": "boolean"
         },
         "trust_codex_hooks": {
           "default": true,
-          "description": "Load the project's Codex hooks in the eval worktree, which Codex does not know as a trusted project. Without it, Codex runs without the team hooks.",
+          "description": "Load the project's Codex hooks in the worktrees, which Codex does not know as trusted projects. Without it, Codex agents run without the team hooks.",
           "type": "boolean"
         },
         "codex_sandbox": {
           "default": "workspace-write",
-          "description": "Sandbox of a Codex team during eval. In workspace-write, its critic cannot run `agentcrew review` (no network; on Windows no child processes) and eval cannot approve an escape. danger-full-access lifts that, on the whole machine.",
+          "description": "Sandbox of Codex agents. In workspace-write, they cannot run `agentcrew review` themselves (no network; on Windows no child processes), and nobody can approve an escape. danger-full-access lifts that, on the whole machine.",
           "type": "string",
           "enum": [
             "workspace-write",
             "danger-full-access"
           ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "run": {
+      "default": {},
+      "type": "object",
+      "properties": {
+        "timeout_min": {
+          "default": 60,
+          "description": "Time budget of one `agentcrew run`. When it runs out, the run stops and hands over to you.",
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "max_tokens": {
+          "description": "Token budget of one run (new input + output, all agents). No limit by default.",
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+        },
+        "max_briefs": {
+          "default": 5,
+          "description": "Most briefs the lead may write for one feature.",
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+        },
+        "close": {
+          "default": true,
+          "description": "Run the scribe pass (`agentcrew close`) at the end of each run.",
+          "type": "boolean"
+        },
+        "branch_prefix": {
+          "default": "crew/",
+          "description": "The run's result is committed on a new branch <prefix><run id>.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "eval": {
+      "default": {},
+      "type": "object",
+      "properties": {
+        "dir": {
+          "default": "evals/golden",
+          "description": "Folder of the golden tasks (one markdown file each; README.md and files starting with _ are skipped).",
+          "type": "string"
+        },
+        "results_dir": {
+          "default": "evals/results",
+          "description": "Where `agentcrew eval` writes one JSON report per run.",
+          "type": "string"
+        },
+        "timeout_min": {
+          "default": 30,
+          "description": "Time limit for the team on one task.",
+          "type": "number",
+          "exclusiveMinimum": 0
         }
       },
       "additionalProperties": false

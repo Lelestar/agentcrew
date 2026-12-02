@@ -10,6 +10,7 @@ import { formatEval, formatTaskList, runEval } from "./commands/eval.js";
 import { init } from "./commands/init.js";
 import { formatStats, lessonStats, planRetire, retireLessons } from "./commands/lessons.js";
 import { formatReview, review } from "./commands/review.js";
+import { formatRun, run } from "./commands/run.js";
 import { ConfigError, loadConfig } from "./core/config.js";
 import { findProjectRoot } from "./core/fsutil.js";
 import { loadGoldenTasks } from "./core/golden.js";
@@ -32,7 +33,11 @@ Usage:
   agentcrew lessons list         Active lessons, with when a review last found them relevant
   agentcrew lessons retire [--dry-run]
                                  Retire lessons not relevant for memory.retire_after_days, enforce the cap
-  agentcrew eval [task…] [--harness <harness>] [--label <name>] [--keep] [--list]
+  agentcrew run "<task>" | --file <task.md> [--harness <harness>] [--kind question|fix|feature] [--plan] [--keep]
+                                 The whole team on one task: router, lead's briefs, workers in parallel
+                                 worktrees, cross-model critic and fix rounds, scribe. The result is a new
+                                 branch for you to review and merge (exit 0 accepted, 1 over to you, 2 error)
+  agentcrew eval [task…] [--harness <harness>] [--label <name>] [--runner] [--keep] [--list]
                                  Golden-task exam: each task runs in a throwaway worktree with the current
                                  team, the other provider grades the checklist, a row goes to the scoreboard
   agentcrew hook <name> --harness <claude-code|codex>
@@ -67,6 +72,10 @@ async function main(argv: string[]): Promise<number> {
       label: { type: "string" },
       keep: { type: "boolean" },
       list: { type: "boolean" },
+      runner: { type: "boolean" },
+      file: { type: "string" },
+      kind: { type: "string" },
+      plan: { type: "boolean" },
       version: { type: "boolean", short: "v" },
       help: { type: "boolean", short: "h" },
     },
@@ -166,10 +175,19 @@ async function main(argv: string[]): Promise<number> {
         harness: values.harness,
         label: values.label,
         keep: values.keep,
+        runner: values.runner,
         onProgress: (l) => console.error(l),
       });
       console.log(values.json ? JSON.stringify(run, null, 2) : `\n${formatEval(run, cfg)}`);
       return run.summary.graded ? 0 : 2;
+    }
+    case "run": {
+      const root = projectRoot(cwd);
+      const cfg = loadConfig(root);
+      const task = values.file ? readFileSync(resolve(cwd, values.file), "utf8") : rest.join(" ");
+      const r = await run(root, cfg, task, { harness: values.harness, kind: values.kind, planOnly: values.plan, keep: values.keep, onProgress: (l) => console.error(l) });
+      console.log(values.json ? JSON.stringify(r, null, 2) : `\n${formatRun(r, cfg)}`);
+      return { answered: 0, planned: 0, accepted: 0, "needs-human": 1, budget: 1, "no-changes": 1, error: 2 }[r.status];
     }
     case "hook": {
       const name = rest[0] ?? "";

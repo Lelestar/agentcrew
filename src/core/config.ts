@@ -25,9 +25,11 @@ const RoleSchema = z
     enabled: z.boolean().default(true),
     description: z.string().optional().describe("Overrides the description from the role's prompt file."),
     mode: z
-      .enum(["main", "subagent"])
+      .enum(["main", "subagent", "headless"])
       .optional()
-      .describe("main = instructions for the main session (written into AGENTS.md); subagent = generated as a native subagent. Default: main for 'lead', subagent otherwise."),
+      .describe(
+        "main = instructions for the main session (written into AGENTS.md); subagent = generated as a native subagent; headless = used only by `agentcrew run`, no native file. Default: main for 'lead', headless for 'router', subagent otherwise.",
+      ),
     model: z.string().optional().describe("Key of an entry in `models`."),
     access: z
       .enum(["edit", "readonly", "memory-only"])
@@ -38,7 +40,7 @@ const RoleSchema = z
       .default("same")
       .describe("Which provider should run this role. 'other' = the provider that is not the lead's (cross-model review)."),
     isolation: z.enum(["none", "worktree"]).default("none"),
-    parallel: z.number().int().positive().optional().describe("Max instances in parallel (used by the headless runner)."),
+    parallel: z.number().int().positive().optional().describe("Max instances in parallel (`agentcrew run`)."),
     max_files: z.number().int().positive().optional().describe("Max files this role may edit per task (stated in its contract)."),
   })
   .strict();
@@ -64,6 +66,7 @@ const DEFAULT_MODELS = {
 } as const;
 
 const DEFAULT_ROLES = {
+  router: { mode: "headless", model: "cheap", access: "readonly" },
   lead: { mode: "main", model: "strong", access: "edit", max_files: 1 },
   worker: { model: "cheap", access: "edit", isolation: "worktree", parallel: 3 },
   critic: { model: "strong", access: "readonly", harness: "other" },
@@ -150,23 +153,39 @@ export const ConfigSchema = z
       })
       .strict()
       .prefault({}),
-    eval: z
+    headless: z
       .object({
-        dir: z.string().default("evals/golden").describe("Folder of the golden tasks (one markdown file each; README.md and files starting with _ are skipped)."),
-        results_dir: z.string().default("evals/results").describe("Where `agentcrew eval` writes one JSON report per run."),
-        setup: z.array(ProofCommandSchema).default([]).describe("Commands run in each fresh worktree before the agent starts, e.g. installing dependencies."),
-        timeout_min: z.number().positive().default(30).describe("Time limit for the agent on one task."),
-        allow_shell: z.boolean().default(true).describe("Let the agent run shell commands without asking (Claude Code). The worktree is a throwaway copy."),
+        setup: z.array(ProofCommandSchema).default([]).describe("Commands run in each fresh worktree before an agent starts, e.g. installing dependencies."),
+        allow_shell: z.boolean().default(true).describe("Let agents run shell commands without asking (Claude Code). They work in throwaway worktrees."),
         trust_codex_hooks: z
           .boolean()
           .default(true)
-          .describe("Load the project's Codex hooks in the eval worktree, which Codex does not know as a trusted project. Without it, Codex runs without the team hooks."),
+          .describe("Load the project's Codex hooks in the worktrees, which Codex does not know as trusted projects. Without it, Codex agents run without the team hooks."),
         codex_sandbox: z
           .enum(["workspace-write", "danger-full-access"])
           .default("workspace-write")
           .describe(
-            "Sandbox of a Codex team during eval. In workspace-write, its critic cannot run `agentcrew review` (no network; on Windows no child processes) and eval cannot approve an escape. danger-full-access lifts that, on the whole machine.",
+            "Sandbox of Codex agents. In workspace-write, they cannot run `agentcrew review` themselves (no network; on Windows no child processes), and nobody can approve an escape. danger-full-access lifts that, on the whole machine.",
           ),
+      })
+      .strict()
+      .prefault({})
+      .describe("Agents that agentcrew starts itself, without a human: `run` and `eval`."),
+    run: z
+      .object({
+        timeout_min: z.number().positive().default(60).describe("Time budget of one `agentcrew run`. When it runs out, the run stops and hands over to you."),
+        max_tokens: z.number().int().positive().optional().describe("Token budget of one run (new input + output, all agents). No limit by default."),
+        max_briefs: z.number().int().positive().default(5).describe("Most briefs the lead may write for one feature."),
+        close: z.boolean().default(true).describe("Run the scribe pass (`agentcrew close`) at the end of each run."),
+        branch_prefix: z.string().default("crew/").describe("The run's result is committed on a new branch <prefix><run id>."),
+      })
+      .strict()
+      .prefault({}),
+    eval: z
+      .object({
+        dir: z.string().default("evals/golden").describe("Folder of the golden tasks (one markdown file each; README.md and files starting with _ are skipped)."),
+        results_dir: z.string().default("evals/results").describe("Where `agentcrew eval` writes one JSON report per run."),
+        timeout_min: z.number().positive().default(30).describe("Time limit for the team on one task."),
       })
       .strict()
       .prefault({}),
@@ -242,8 +261,10 @@ export function loadConfig(root: string): Config {
 }
 
 /** Role mode with its default applied. */
-export function roleMode(name: string, role: RoleConfig): "main" | "subagent" {
-  return role.mode ?? (name === "lead" ? "main" : "subagent");
+export type RoleMode = "main" | "subagent" | "headless";
+
+export function roleMode(name: string, role: RoleConfig): RoleMode {
+  return role.mode ?? (name === "lead" ? "main" : name === "router" ? "headless" : "subagent");
 }
 
 /**
