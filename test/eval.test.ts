@@ -2,7 +2,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { appendScoreboardRow, isoWeek, lessonChurn, runEval } from "../src/commands/eval.js";
+import { appendScoreboardRow, humanCorrections, isoWeek, lessonChurn, runEval } from "../src/commands/eval.js";
 import { detectSetup, init } from "../src/commands/init.js";
 import { loadConfig } from "../src/core/config.js";
 import { parseGoldenTask } from "../src/core/golden.js";
@@ -58,6 +58,16 @@ describe("scoreboard helpers", () => {
       "- 2026-12-01 lessons retire: retired 3 (3 over the cap of 40).",
     ].join("\n");
     expect(lessonChurn(log, new Date("2026-12-02T00:00:00Z"))).toEqual({ added: 2, retired: 4 });
+  });
+
+  it("counts human corrections: lessons the human added and runs handed back", () => {
+    const log = ["- 2026-11-20 human: +1 lesson(s). old", "- 2026-11-30 human: +1 lesson(s). Run X first.", "- 2026-12-01 close (scribe on codex): +2 lesson(s), retired 0."].join("\n");
+    const runs = [
+      { date: "2026-12-01T10:00:00Z", status: "needs-human" },
+      { date: "2026-12-01T11:00:00Z", status: "accepted" },
+      { date: "2026-11-01T10:00:00Z", status: "budget" },
+    ];
+    expect(humanCorrections(log, runs, new Date("2026-12-02T00:00:00Z"))).toBe(2);
   });
 
   it("appends rows under the existing table", () => {
@@ -130,7 +140,7 @@ describe("agentcrew eval", { timeout: 60_000 }, () => {
     // Recorded, and the worktree is gone.
     const report = JSON.parse(read(root, "evals/results/2026-12-02T10-00-00-baseline.json"));
     expect(report.tasks[0].items[1]).toMatchObject({ n: 2, pass: false, evidence: "no test" });
-    expect(read(root, "team/scoreboard.md")).toContain("| 2026-W49 · baseline | 5/10 (1/1) | — | 0.2k tok + 1.0k cached · ~$0.50 API | — | +0 / −0 |");
+    expect(read(root, "team/scoreboard.md")).toContain("| 2026-W49 · baseline | 5/10 (1/1) | — | 0.2k tok + 1.0k cached · ~$0.50 API | 0 | +0 / −0 |");
     expect(existsSync(agent.cwd)).toBe(false);
     const worktrees = spawnSync("git", ["worktree", "list"], { cwd: root, encoding: "utf8" }).stdout.trim().split("\n");
     expect(worktrees).toHaveLength(1);

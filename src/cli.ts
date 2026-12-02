@@ -8,7 +8,7 @@ import { close, formatClose } from "./commands/close.js";
 import { doctor } from "./commands/doctor.js";
 import { formatEval, formatTaskList, runEval } from "./commands/eval.js";
 import { init } from "./commands/init.js";
-import { formatStats, lessonStats, planRetire, retireLessons } from "./commands/lessons.js";
+import { addLesson, formatStats, lessonStats, planRetire, retireLessons } from "./commands/lessons.js";
 import { formatReview, review } from "./commands/review.js";
 import { formatRun, run } from "./commands/run.js";
 import { applyKept, formatPropose, formatTune, propose, scheduleHint, tune } from "./commands/tune.js";
@@ -32,6 +32,7 @@ Usage:
   agentcrew close [--since <date>] [--dry-run] [--via <harness>]
                                  Scribe pass: turns recent failures and reviewer lessons into team lessons
   agentcrew lessons list         Active lessons, with when a review last found them relevant
+  agentcrew lessons add "<rule>"  A lesson from your own correction (counts on the scoreboard)
   agentcrew lessons retire [--dry-run]
                                  Retire lessons not relevant for memory.retire_after_days, enforce the cap
   agentcrew run "<task>" | --file <task.md> [--harness <harness>] [--kind question|fix|feature] [--plan] [--keep]
@@ -50,6 +51,8 @@ Usage:
                                  (exit 0 kept and applied to the working tree, 1 dropped, 2 error)
   agentcrew hook <name> --harness <claude-code|codex>
                                  Hook entry point (called by the harnesses, JSON on stdin)
+
+Exit codes: 0 done, 1 a verdict that needs you (REJECT, dropped, out of date…), 2 could not run.
 
 Options:
   -C, --cwd <dir>   Run as if started in <dir>
@@ -157,14 +160,19 @@ async function main(argv: string[]): Promise<number> {
     case "lessons": {
       const root = projectRoot(cwd);
       const cfg = loadConfig(root);
+      if (rest[0] === "add") {
+        const text = addLesson(root, cfg, rest.slice(1).join(" "));
+        console.log(`Added to ${cfg.memory.dir}/lessons.md: ${text}`);
+        return 0;
+      }
       const stats = lessonStats(root, cfg);
       if (rest[0] === "list" || !rest[0]) {
         console.log(formatStats(stats));
         return 0;
       }
       if (rest[0] !== "retire") {
-        console.error(`Unknown 'lessons' subcommand '${rest[0]}' (expected list or retire).`);
-        return 1;
+        console.error(`Unknown 'lessons' subcommand '${rest[0]}' (expected list, add or retire).`);
+        return 2;
       }
       const plan = planRetire(stats, cfg);
       for (const l of plan.stale) console.log(`  - ${l.text}  (last seen ${l.lastSeen})`);
@@ -242,7 +250,7 @@ async function main(argv: string[]): Promise<number> {
     default:
       console.error(`Unknown command '${command}'.\n`);
       console.log(HELP);
-      return 1;
+      return 2;
   }
 }
 
@@ -252,6 +260,7 @@ main(process.argv.slice(2)).then(
   },
   (e: unknown) => {
     console.error(e instanceof Error && !process.env.AGENTCREW_DEBUG ? `agentcrew: ${e.message}` : e);
-    process.exitCode = 1;
+    // 2 = could not run, so scripts can tell it from a verdict (1). A hook must exit 1: 2 would block the tool call.
+    process.exitCode = process.argv[2] === "hook" ? 1 : 2;
   },
 );

@@ -37,7 +37,9 @@ describe("proposal rules", () => {
     const cfg = loadConfig(root);
     const conf = read(root, "crew.config.yaml");
     expect(checkProposal(root, cfg, [SKILL, { path: ".crew/roles/worker.md", content: "x" }, { path: "team/lessons.md", content: "x" }])).toEqual([]);
-    expect(checkProposal(root, cfg, [{ path: "evals/golden/a.md", content: "x" }, { path: "src/app.js", content: "x" }, { path: ".crew/roles/../../x.md", content: "x" }])).toHaveLength(3);
+    expect(checkProposal(root, cfg, [{ path: "evals/golden/a.md", content: "x" }, { path: "src/app.js", content: "x" }, { path: ".crew/roles/../../x.md", content: "x" }, { path: ".crew/roles/grader.md", content: "x" }])).toHaveLength(4);
+    // A proposal never widens what agents may do without a human.
+    expect(checkProposal(root, cfg, [{ path: "crew.config.yaml", content: conf.replace("headless:\n", "headless:\n  codex_sandbox: danger-full-access\n") }])[0]).toContain("changes the exam");
     expect(checkProposal(root, cfg, [{ path: "crew.config.yaml", content: conf.replace("parallel: 3", "parallel: 2") }])).toEqual([]);
     expect(checkProposal(root, cfg, [{ path: "crew.config.yaml", content: conf.replace("max_cost_increase: 0.1", "max_cost_increase: 5") }])[0]).toContain("changes the exam");
     expect(checkProposal(root, cfg, [{ path: "crew.config.yaml", content: `${conf}\nproof: []\n`.replace(/^proof:\n(\s+- .*\n)+/m, "") }])[0]).toMatch(/changes the exam|Cannot parse|proof/);

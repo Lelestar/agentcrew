@@ -613,6 +613,8 @@
           "default": [
             "evals/**",
             "team/scoreboard.md",
+            "team/runs/**",
+            "team/proposals/**",
             ".env*"
           ],
           "description": "Globs agents may not edit (enforced on edit tools; best effort).",

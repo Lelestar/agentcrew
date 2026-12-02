@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.5.1
+
+- A tuning proposal can no longer change the grader's prompt, the hooks (except how many lessons they inject) or the `headless` section, so it can never widen the sandbox or turn off a safety net. `tune` refuses to re-test a proposal that is already applied.
+- `agentcrew lessons add "<rule>"`: a lesson from your own correction. The scoreboard's "Human corrections" column now counts these, plus team runs handed back to you.
+- Exit code 2 whenever a command could not run, so scripts can tell it from a verdict (1). Hooks still exit 1, which never blocks the harness.
+- Files agentcrew writes itself (run reports, proposals, exam results, scoreboard) no longer trigger the proofs at the end of a session nor show up in reviews. Agents may not edit run reports and proposals (`guardrails.protected_paths`).
+- `propose --print-schedule`: `tune` also runs when `propose` writes nothing, so an untested proposal still gets its test.
+
 ## 0.5.0
 
 - `agentcrew propose`: one team change from the evidence (scoreboard, failed checklist items, reviews, failures, runs, earlier proposals). It is written to `team/proposals/` and not applied. Only team files may change, never the exam. One change at a time.

@@ -58,6 +58,6 @@ eval:
   timeout_min: 30
 
 guardrails:
-  protected_paths: ["evals/**", "team/scoreboard.md", ".env*"]
+  protected_paths: ["evals/**", "team/scoreboard.md", "team/runs/**", "team/proposals/**", ".env*"]
   blocked_commands: ["git push", "npm publish"]
   never: ["delete or skip tests", "loosen assertions to make tests pass", "deploy"]

@@ -1,4 +1,4 @@
-import type { Config } from "../core/config.js";
+import { type Config, ConfigError } from "../core/config.js";
 import { appendChangelog, editLessons, type Lesson, lessonsPath, readJsonl, readLessons, type ReviewEntry, reviewsPath, writeLessons } from "../core/memory.js";
 import { readText } from "../core/fsutil.js";
 
@@ -60,4 +60,19 @@ export function retireLessons(root: string, cfg: Config, plan: RetirePlan, today
 export function formatStats(stats: readonly LessonStat[]): string {
   if (!stats.length) return "No active lessons.";
   return stats.map((s) => `- ${s.date ? `[${s.date}] ` : ""}${s.text}\n    relevant in ${s.hits} review(s), last seen ${s.lastSeen ?? "never"}`).join("\n");
+}
+
+/**
+ * A lesson from a human correction (the article's /learn): the rule goes straight to the active lessons,
+ * and the changelog line counts as a human correction on the scoreboard.
+ */
+export function addLesson(root: string, cfg: Config, rule: string, today = new Date()): string {
+  const text = rule.replace(/^[-*]\s*/, "").replace(/\s+/g, " ").trim();
+  if (!text) throw new ConfigError('lessons add: give the rule, e.g. agentcrew lessons add "Run the migrations before the tests."');
+  if (readLessons(root, cfg.memory.dir).active.some((l) => key(l.text) === key(text))) throw new ConfigError("This lesson is already active.");
+  const date = day(today.toISOString());
+  const md = readText(lessonsPath(root, cfg.memory.dir)) ?? "# Team lessons\n\n## Active\n\n## Retired\n";
+  writeLessons(root, cfg.memory.dir, editLessons(md, { add: [{ date, text }] }));
+  appendChangelog(root, cfg.memory.dir, `${date} human: +1 lesson(s). ${text} Revert: git checkout -- ${cfg.memory.dir}/lessons.md ${cfg.memory.dir}/changelog.md`);
+  return text;
 }

@@ -24,7 +24,12 @@ A proposal may change only team files:
 - `.crew/skills/`;
 - `team/lessons.md`.
 
-It may never change the exam or its safety net: golden tasks, the grader, proof commands, guardrails, eval, review, memory or tuning settings. agentcrew checks this and refuses such a proposal.
+It may never change the exam or its safety net:
+- golden tasks, the grader and its prompt, proof commands;
+- guardrails, eval, review, memory and tuning settings;
+- what agents may do without a human: the `headless` section (sandbox, shell) and the hooks. Only the number of lessons the hooks inject may change.
+
+agentcrew checks this and refuses such a proposal.
 
 The proposal goes to `team/proposals/<date>-<title>.md`, with the diff. Nothing is applied. `propose` refuses to write another one while a proposal is untested, or while a kept one is less than `loops.tuning.min_days_between` days old (7). That is the article's "one change per week". `--force` overrides it.
 

@@ -58,7 +58,7 @@ Each run writes `evals/results/<run>.json` with every task's status, checklist i
 | Exam score | Average score, with graded tasks / tasks. |
 | Rounds to ACCEPT | REJECTs before the first ACCEPT of the team's own critic. |
 | Cost / task | Tokens and, for Claude Code, an API-price estimate. See below. |
-| Human corrections | Not measured yet. |
+| Human corrections | Over the past 7 days: lessons you added with `agentcrew lessons add`, plus team runs handed back to you (`needs-human` or out of budget). |
 | Lessons +/- | Lessons added and retired over the past 7 days, from `team/changelog.md`. |
 
 ### What "cost" means

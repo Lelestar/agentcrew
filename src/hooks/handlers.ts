@@ -14,9 +14,13 @@ export interface HookContext {
   harness: string;
 }
 
-/** Paths agentcrew writes during a session; they must not count as "the agent changed something". */
+/**
+ * Paths agentcrew itself writes (hooks, reviews, runs, exams, tuning); they must not count as "the agent changed
+ * something", so a session that only ran `agentcrew eval` does not trigger the proofs, and the critic never reviews them.
+ */
 export function runtimePaths(cfg: Config): string[] {
-  return [`${STATE_DIR}/`, ".claude/worktrees/", `${cfg.memory.dir}/failures.jsonl`, `${cfg.memory.dir}/reviews.jsonl`];
+  const m = cfg.memory.dir;
+  return [`${STATE_DIR}/`, ".claude/worktrees/", `${m}/failures.jsonl`, `${m}/reviews.jsonl`, `${m}/runs/`, `${m}/proposals/`, `${m}/scoreboard.md`, `${cfg.eval.results_dir.replace(/\/+$/, "")}/`];
 }
 
 export function onSessionStart(ctx: HookContext): HookResult {

@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
 import type { Usage } from "../adapters/types.js";
@@ -287,7 +287,40 @@ export function lessonChurn(changelog: string, now: Date): { added: number; reti
   return { added, retired };
 }
 
-export function scoreboardRow(run: EvalRun, churn: { added: number; retired: number }): string {
+/**
+ * Times the human had to step in over the 7 days before `now`: lessons they added (`agentcrew lessons add`,
+ * "human:" lines in the changelog) and team runs handed back to them (needs-human or out of budget).
+ */
+export function humanCorrections(changelog: string, runs: readonly { date?: string; status?: string }[], now: Date): number {
+  const from = now.getTime() - 7 * 86_400_000;
+  const fromDay = new Date(from).toISOString().slice(0, 10);
+  let n = 0;
+  for (const line of changelog.split(/\r?\n/)) {
+    const m = /^-\s+(\d{4}-\d{2}-\d{2})\s+human:\s+\+(\d+) lesson/.exec(line);
+    if (m && m[1]! >= fromDay) n += Number(m[2]);
+  }
+  for (const r of runs) {
+    const t = typeof r.date === "string" ? Date.parse(r.date) : Number.NaN;
+    if (t >= from && t <= now.getTime() && (r.status === "needs-human" || r.status === "budget")) n++;
+  }
+  return n;
+}
+
+function readRuns(root: string, cfg: Config): { date?: string; status?: string }[] {
+  const dir = join(root, cfg.memory.dir, "runs");
+  if (!existsSync(dir)) return [];
+  return readdirSync(dir)
+    .filter((f) => f.endsWith(".json"))
+    .flatMap((f) => {
+      try {
+        return [JSON.parse(readFileSync(join(dir, f), "utf8")) as { date?: string; status?: string }];
+      } catch {
+        return [];
+      }
+    });
+}
+
+export function scoreboardRow(run: EvalRun, churn: { added: number; retired: number }, human?: number): string {
   const s = run.summary;
   const cost = usageText({ cost_usd: s.cost_usd, tokens: s.tokens, cached: s.tokens_cached }) || "—";
   const cells = [
@@ -295,7 +328,7 @@ export function scoreboardRow(run: EvalRun, churn: { added: number; retired: num
     s.score === undefined ? "—" : `${s.score}/10 (${s.graded}/${s.tasks})`,
     s.rounds === undefined ? "—" : String(s.rounds),
     cost,
-    "—",
+    human === undefined ? "—" : String(human),
     `+${churn.added} / −${churn.retired}`,
   ];
   return `| ${cells.join(" | ")} |`;
@@ -350,8 +383,10 @@ export async function runEval(root: string, cfg: Config, opts: EvalOptions = {})
 
 export function addScoreboardRow(root: string, cfg: Config, run: EvalRun): void {
   const board = join(root, cfg.memory.dir, "scoreboard.md");
-  const churn = lessonChurn(readText(changelogPath(root, cfg.memory.dir)) ?? "", new Date(run.date));
-  writeFileSync(board, appendScoreboardRow(readText(board), scoreboardRow(run, churn)));
+  const changelog = readText(changelogPath(root, cfg.memory.dir)) ?? "";
+  const when = new Date(run.date);
+  const row = scoreboardRow(run, lessonChurn(changelog, when), humanCorrections(changelog, readRuns(root, cfg), when));
+  writeFileSync(board, appendScoreboardRow(readText(board), row));
 }
 
 export function formatEval(run: EvalRun, cfg: Config): string {

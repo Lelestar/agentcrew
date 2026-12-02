@@ -36,7 +36,7 @@ The proofs decide whether work is done: the stop hook, `review` and `eval` all r
 | `hooks.command_windows` | `command` with `npx` → `npx.cmd` | What Codex runs on Windows. See [harness notes](harnesses.md#codex-on-windows). |
 | `hooks.verify_before_stop` | 3 attempts | `max_attempts`, `timeout_s`, `only_when_dirty`. Proofs are not re-run when nothing changed since the last green run. |
 | `hooks.log_failures.heuristic` | `true` | On Codex, detect failed commands from their output. See [harness notes](harnesses.md#codex). |
-| `guardrails.protected_paths` | `evals/**`, `.env*`… | Globs agents may not edit. |
+| `guardrails.protected_paths` | `evals/**`, `team/runs/**`, `.env*`… | Globs agents may not edit. |
 | `guardrails.blocked_commands` | `git push`… | Plain text matches a substring; `/regex/flags` is a regex. |
 | `memory` | | `max_active_lessons`, `max_new_per_run`, `retire_after_days`. |
 | `review` | | `role` (default `critic`), `run_proofs`, `timeout_s`, `max_diff_kb`. |

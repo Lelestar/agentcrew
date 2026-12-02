@@ -215,7 +215,7 @@ export const ConfigSchema = z
       .object({
         protected_paths: z
           .array(z.string())
-          .default(["evals/**", "team/scoreboard.md", ".env*"])
+          .default(["evals/**", "team/scoreboard.md", "team/runs/**", "team/proposals/**", ".env*"])
           .describe("Globs agents may not edit (enforced on edit tools; best effort)."),
         blocked_commands: z
           .array(z.string())

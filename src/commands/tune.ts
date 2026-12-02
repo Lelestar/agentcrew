@@ -114,11 +114,27 @@ function configRel(root: string): string {
 export function allowedTeamPath(root: string, cfg: Config, path: string): boolean {
   const p = path.replace(/\\/g, "/").replace(/^\.\//, "");
   if (p.includes("..") || p.startsWith("/") || /^[a-z]:/i.test(p)) return false;
+  // The grader's prompt is part of the exam, not of the team.
+  if (p === `${CREW_DIR}/roles/grader.md`) return false;
   return p === configRel(root) || /^\.crew\/roles\/[a-z][a-z0-9-]*\.md$/.test(p) || p.startsWith(`${CREW_DIR}/skills/`) || p === `${cfg.memory.dir}/lessons.md`;
 }
 
-/** Config sections that define the exam or its safety net: a proposal that changes them is refused. */
-const FROZEN: ((c: Config) => unknown)[] = [(c) => c.proof, (c) => c.eval, (c) => c.guardrails, (c) => c.loops.tuning, (c) => c.memory, (c) => c.roles.grader, (c) => c.binaries, (c) => c.review];
+/**
+ * Config sections that define the exam or its safety net: a proposal that changes them is refused. That includes
+ * what agents may do without a human (sandbox, shell, hooks), so a proposal can never widen it.
+ */
+const FROZEN: ((c: Config) => unknown)[] = [
+  (c) => c.proof,
+  (c) => c.eval,
+  (c) => c.guardrails,
+  (c) => c.loops.tuning,
+  (c) => c.memory,
+  (c) => c.roles.grader,
+  (c) => c.binaries,
+  (c) => c.review,
+  (c) => c.headless,
+  (c) => ({ ...c.hooks, inject_lessons: undefined }),
+];
 
 function parseConfigText(text: string, file: string): Config {
   let raw: unknown;
@@ -139,7 +155,7 @@ export function checkProposal(root: string, cfg: Config, files: readonly TeamFil
     try {
       const next = parseConfigText(conf.content, conf.path);
       if (FROZEN.some((sel) => JSON.stringify(sel(next)) !== JSON.stringify(sel(cfg)))) {
-        problems.push(`${conf.path}: changes the exam or its safety net (proof, eval, guardrails, review, memory, the grader or the tuning rules)`);
+        problems.push(`${conf.path}: changes the exam or its safety net (proof, eval, guardrails, review, memory, the grader, hooks, headless or the tuning rules)`);
       }
     } catch (e) {
       problems.push((e as Error).message);
@@ -428,6 +444,7 @@ export async function tune(root: string, cfg: Config, opts: TuneOptions = {}): P
   const all = listProposals(root, cfg);
   const proposal = opts.id ? all.find((p) => p.id === opts.id) : all.filter((p) => p.status === "pending").at(-1);
   if (!proposal) throw new ConfigError(opts.id ? `No proposal '${opts.id}' in ${cfg.memory.dir}/proposals/.` : "No pending proposal: write one with 'agentcrew propose'.");
+  if (proposal.applied) throw new ConfigError(`Proposal ${proposal.id} is already applied to the team.`);
   const problems = checkProposal(root, cfg, proposal.files);
   if (problems.length) throw new ConfigError(`Proposal ${proposal.id} cannot be tested:\n${problems.map((p) => `- ${p}`).join("\n")}`);
 
@@ -523,15 +540,16 @@ export function formatTune(r: TuneReport, cfg: Config): string {
 /** Lines to run the weekly loop from the OS scheduler. agentcrew does not schedule anything itself. */
 export function scheduleHint(root: string, cfg: Config): string {
   const cmd = cfg.hooks.command;
-  const both = `${cmd} propose && ${cmd} tune`;
+  // tune runs even when propose writes nothing: a proposal left untested by an earlier run gets its test then.
   return [
-    "# Weekly tuning: one proposal, then its A/B test. The machine needs the harness CLIs logged in.",
+    "# Weekly tuning: one proposal, then its A/B test. The machine needs the harness CLIs logged in,",
+    "# and cron's PATH must reach node, npx and the CLIs (set PATH= at the top of the crontab if not).",
     "",
     "# Linux / macOS (crontab -e): Mondays at 06:00",
-    `0 6 * * 1 cd "${root}" && ${both}`,
+    `0 6 * * 1 cd "${root}" && { ${cmd} propose; ${cmd} tune; }`,
     "",
     "# Windows (Task Scheduler), from a terminal:",
-    `schtasks /Create /SC WEEKLY /D MON /ST 06:00 /TN agentcrew-tune /TR "cmd /c cd /d \\"${root}\\" && ${both.replace(/npx /g, "npx.cmd ")}"`,
+    `schtasks /Create /SC WEEKLY /D MON /ST 06:00 /TN agentcrew-tune /TR "cmd /c cd /d \\"${root}\\" && (${cmd} propose & ${cmd} tune)"`,
   ].join("\n");
 }
 

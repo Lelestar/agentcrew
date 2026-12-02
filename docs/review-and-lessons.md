@@ -36,6 +36,7 @@ Lessons apply to the next sessions straight away, but nothing is committed: chec
 
 ```sh
 agentcrew lessons list             # active lessons, and when a review last found each relevant
+agentcrew lessons add "<rule>"     # a lesson from your own correction
 agentcrew lessons retire           # retire stale lessons, enforce the cap
 agentcrew lessons retire --dry-run
 ```
