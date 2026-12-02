@@ -1,0 +1,40 @@
+{
+  "name": "agentcrew",
+  "version": "0.1.0",
+  "description": "Define a self-improving AI agent team once and run it in Claude Code and Codex: shared roles, team memory, guardrails and proof-gated \"done\", on any OS.",
+  "keywords": ["claude-code", "codex", "ai-agents", "multi-agent", "agents-md", "hooks", "developer-tools"],
+  "repository": { "type": "git", "url": "git+https://github.com/Lelestar/agentcrew.git" },
+  "homepage": "https://github.com/Lelestar/agentcrew#readme",
+  "bugs": { "url": "https://github.com/Lelestar/agentcrew/issues" },
+  "type": "module",
+  "bin": {
+    "agentcrew": "dist/cli.js"
+  },
+  "files": [
+    "dist",
+    "templates",
+    "schema.json"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json && node dist/scripts/export-schema.js",
+    "prepare": "npm run build",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "dev": "tsc -p tsconfig.build.json --watch"
+  },
+  "license": "MIT",
+  "private": true,
+  "dependencies": {
+    "smol-toml": "^1.9.1",
+    "yaml": "^2.9.1",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2"
+  }
+}

@@ -1,0 +1,430 @@
+{
+  "title": "agentcrew config",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "$schema": {
+      "type": "string"
+    },
+    "version": {
+      "type": "number",
+      "const": 1
+    },
+    "harnesses": {
+      "default": [
+        "claude-code",
+        "codex"
+      ],
+      "description": "Harnesses to generate native config for.",
+      "minItems": 1,
+      "type": "array",
+      "items": {
+        "type": "string",
+        "enum": [
+          "claude-code",
+          "codex"
+        ]
+      }
+    },
+    "lead_harness": {
+      "default": "claude-code",
+      "description": "Harness where the lead (main session) usually runs.",
+      "type": "string",
+      "enum": [
+        "claude-code",
+        "codex"
+      ]
+    },
+    "models": {
+      "default": {
+        "strong": {
+          "claude-code": "opus",
+          "effort": "high"
+        },
+        "cheap": {
+          "claude-code": "haiku",
+          "effort": "low"
+        }
+      },
+      "description": "Model aliases → real models per harness.",
+      "type": "object",
+      "propertyNames": {
+        "type": "string"
+      },
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "claude-code": {
+            "description": "Claude Code model: opus, sonnet, haiku, fable, inherit or a full model id.",
+            "type": "string",
+            "minLength": 1
+          },
+          "codex": {
+            "description": "Codex model id. Omit to inherit the session model.",
+            "type": "string",
+            "minLength": 1
+          },
+          "effort": {
+            "description": "Reasoning effort. Mapped to each harness (max → xhigh on Codex).",
+            "type": "string",
+            "enum": [
+              "low",
+              "medium",
+              "high",
+              "xhigh",
+              "max"
+            ]
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "roles": {
+      "default": {
+        "lead": {
+          "mode": "main",
+          "model": "strong",
+          "access": "edit",
+          "max_files": 1
+        },
+        "worker": {
+          "model": "cheap",
+          "access": "edit",
+          "isolation": "worktree",
+          "parallel": 3
+        },
+        "critic": {
+          "model": "strong",
+          "access": "readonly",
+          "harness": "other"
+        },
+        "scribe": {
+          "model": "cheap",
+          "access": "memory-only"
+        },
+        "grader": {
+          "model": "strong",
+          "access": "readonly",
+          "harness": "other"
+        }
+      },
+      "type": "object",
+      "propertyNames": {
+        "type": "string",
+        "pattern": "^[a-z][a-z0-9-]*$"
+      },
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "enabled": {
+            "default": true,
+            "type": "boolean"
+          },
+          "description": {
+            "description": "Overrides the description from the role's prompt file.",
+            "type": "string"
+          },
+          "mode": {
+            "description": "main = instructions for the main session (written into AGENTS.md); subagent = generated as a native subagent. Default: main for 'lead', subagent otherwise.",
+            "type": "string",
+            "enum": [
+              "main",
+              "subagent"
+            ]
+          },
+          "model": {
+            "description": "Key of an entry in `models`.",
+            "type": "string"
+          },
+          "access": {
+            "default": "edit",
+            "description": "edit = full tools; readonly = read + run commands, no file edits; memory-only = may only edit the team memory files.",
+            "type": "string",
+            "enum": [
+              "edit",
+              "readonly",
+              "memory-only"
+            ]
+          },
+          "harness": {
+            "default": "same",
+            "description": "Which provider should run this role. 'other' = the provider that is not the lead's (cross-model review).",
+            "type": "string",
+            "enum": [
+              "same",
+              "other",
+              "claude-code",
+              "codex"
+            ]
+          },
+          "isolation": {
+            "default": "none",
+            "type": "string",
+            "enum": [
+              "none",
+              "worktree"
+            ]
+          },
+          "parallel": {
+            "description": "Max instances in parallel (used by the headless runner).",
+            "type": "integer",
+            "exclusiveMinimum": 0,
+            "maximum": 9007199254740991
+          },
+          "max_files": {
+            "description": "Max files this role may edit per task (stated in its contract).",
+            "type": "integer",
+            "exclusiveMinimum": 0,
+            "maximum": 9007199254740991
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "proof": {
+      "default": [],
+      "description": "Commands that prove the work is done. Run by the Stop hook.",
+      "type": "array",
+      "items": {
+        "anyOf": [
+          {
+            "type": "string",
+            "minLength": 1
+          },
+          {
+            "type": "object",
+            "properties": {
+              "run": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Default command (all OSes)."
+              },
+              "windows": {
+                "type": "string"
+              },
+              "macos": {
+                "type": "string"
+              },
+              "linux": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "run"
+            ],
+            "additionalProperties": false
+          }
+        ]
+      }
+    },
+    "binaries": {
+      "description": "Command or path of each harness CLI when it is not on PATH. Default: 'claude' / 'codex' from PATH. A per-machine override wins: AGENTCREW_CLAUDE_BIN / AGENTCREW_CODEX_BIN.",
+      "default": {},
+      "type": "object",
+      "properties": {
+        "claude-code": {
+          "type": "string",
+          "minLength": 1
+        },
+        "codex": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "additionalProperties": false
+    },
+    "hooks": {
+      "default": {},
+      "type": "object",
+      "properties": {
+        "command": {
+          "default": "npx --no-install agentcrew",
+          "description": "How harnesses invoke agentcrew. Use 'agentcrew' if installed globally (faster).",
+          "type": "string"
+        },
+        "inject_lessons": {
+          "default": {},
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "default": true,
+              "type": "boolean"
+            },
+            "max": {
+              "default": 12,
+              "type": "integer",
+              "exclusiveMinimum": 0,
+              "maximum": 9007199254740991
+            }
+          },
+          "additionalProperties": false
+        },
+        "log_failures": {
+          "default": {},
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "default": true,
+              "type": "boolean"
+            },
+            "heuristic": {
+              "default": true,
+              "description": "When the harness gives no exit code (Codex), log commands whose output looks like a failure (npm error, Traceback, error TS…).",
+              "type": "boolean"
+            }
+          },
+          "additionalProperties": false
+        },
+        "verify_before_stop": {
+          "default": {},
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "default": true,
+              "type": "boolean"
+            },
+            "max_attempts": {
+              "default": 3,
+              "type": "integer",
+              "exclusiveMinimum": 0,
+              "maximum": 9007199254740991
+            },
+            "timeout_s": {
+              "default": 300,
+              "type": "integer",
+              "exclusiveMinimum": 0,
+              "maximum": 9007199254740991
+            },
+            "only_when_dirty": {
+              "default": true,
+              "description": "Skip when the git tree is clean.",
+              "type": "boolean"
+            },
+            "tail_lines": {
+              "default": 40,
+              "type": "integer",
+              "exclusiveMinimum": 0,
+              "maximum": 9007199254740991
+            }
+          },
+          "additionalProperties": false
+        },
+        "guardrails": {
+          "default": {},
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "default": true,
+              "type": "boolean"
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "memory": {
+      "default": {},
+      "type": "object",
+      "properties": {
+        "dir": {
+          "default": "team",
+          "type": "string"
+        },
+        "max_active_lessons": {
+          "default": 40,
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+        },
+        "max_new_per_run": {
+          "default": 5,
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+        },
+        "retire_after_days": {
+          "default": 30,
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
+      "additionalProperties": false
+    },
+    "loops": {
+      "default": {},
+      "type": "object",
+      "properties": {
+        "fix_rounds": {
+          "default": 2,
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "tuning": {
+          "default": {},
+          "type": "object",
+          "properties": {
+            "max_cost_increase": {
+              "default": 0.1,
+              "type": "number",
+              "minimum": 0
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "guardrails": {
+      "default": {},
+      "type": "object",
+      "properties": {
+        "protected_paths": {
+          "default": [
+            "evals/**",
+            "team/scoreboard.md",
+            ".env*"
+          ],
+          "description": "Globs agents may not edit (enforced on edit tools; best effort).",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "blocked_commands": {
+          "default": [
+            "git push",
+            "npm publish"
+          ],
+          "description": "Shell commands to refuse. Plain text = substring match; /…/ = regex.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "never": {
+          "default": [
+            "delete or skip tests",
+            "loosen assertions to make tests pass",
+            "deploy"
+          ],
+          "description": "Extra rules written into AGENTS.md (not enforced by hooks).",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "required": [
+    "version"
+  ],
+  "additionalProperties": false
+}

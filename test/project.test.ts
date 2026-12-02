@@ -1,0 +1,184 @@
+import { existsSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { parse as parseToml } from "smol-toml";
+import { describe, expect, it } from "vitest";
+import { parse as parseYaml } from "yaml";
+import { init } from "../src/commands/init.js";
+import { loadConfig } from "../src/core/config.js";
+import { splitFrontmatter } from "../src/core/roles.js";
+import { computeChanges, planAll } from "../src/generate/sync.js";
+import { runHook } from "../src/hooks/run.js";
+import { makeProject, sync, tempDir } from "./helpers.js";
+
+const read = (root: string, p: string) => readFileSync(join(root, p), "utf8");
+const hook = (root: string, name: string, harness: string, input: Record<string, unknown> = {}) =>
+  runHook(name, harness, JSON.stringify({ session_id: "s1", cwd: root, ...input }), { cwd: root });
+
+describe("init + sync", () => {
+  it("scaffolds a valid config with detected proof commands, and never overwrites", () => {
+    const root = tempDir();
+    writeFileSync(join(root, "package.json"), JSON.stringify({ scripts: { test: "vitest", lint: "eslint ." } }));
+    const r = init(root);
+    expect(r.proof).toEqual(["npm run lint", "npm test"]);
+    expect(loadConfig(root).proof).toEqual(["npm run lint", "npm test"]);
+    expect(read(root, ".gitignore")).toContain(".crew/.state/");
+    writeFileSync(join(root, ".crew/roles/critic.md"), "mine");
+    expect(init(root).skipped).toContain(".crew/roles/critic.md");
+    expect(read(root, ".crew/roles/critic.md")).toBe("mine");
+  });
+
+  it("produces an empty but valid proof list when nothing is detected", () => {
+    const root = tempDir();
+    init(root);
+    expect(loadConfig(root).proof).toEqual([]);
+  });
+
+  it("generates native files for both harnesses", () => {
+    const root = makeProject();
+    const worker = splitFrontmatter(read(root, ".claude/agents/worker.md"));
+    expect(worker.data).toMatchObject({ name: "worker", model: "haiku", effort: "low", isolation: "worktree" });
+    expect(worker.body).toContain("`npm test`");
+    const critic = splitFrontmatter(read(root, ".claude/agents/critic.md"));
+    expect(critic.data.tools).toBe("Read, Grep, Glob, Bash, PowerShell");
+    expect(existsSync(join(root, ".claude/agents/lead.md"))).toBe(false); // lead = main session
+    expect(read(root, "AGENTS.md")).toContain("### Lead (main session");
+    expect(read(root, "CLAUDE.md")).toMatch(/^<!-- agentcrew:begin -->\n@AGENTS\.md\n/);
+
+    const toml = parseToml(read(root, ".codex/agents/scribe.toml")) as Record<string, string>;
+    expect(toml.name).toBe("scribe");
+    expect(toml.developer_instructions).toContain("team/");
+    expect(read(root, ".agents/skills/close-run/SKILL.md")).toBe(read(root, ".claude/skills/close-run/SKILL.md"));
+
+    const settings = JSON.parse(read(root, ".claude/settings.json"));
+    expect(Object.keys(settings.hooks)).toEqual(["SessionStart", "PreToolUse", "PostToolUseFailure", "Stop"]);
+    const codexHooks = JSON.parse(read(root, ".codex/hooks.json"));
+    expect(Object.keys(codexHooks.hooks)).toEqual(["SessionStart", "PreToolUse", "PostToolUse", "Stop"]);
+    expect(codexHooks.hooks.Stop[0].hooks[0].command).toBe("npx --no-install agentcrew hook stop --harness codex");
+  });
+
+  it("is idempotent and keeps user content in merged files", () => {
+    const root = makeProject();
+    writeFileSync(join(root, "AGENTS.md"), `# My project\n\nKeep me.\n\n${read(root, "AGENTS.md")}`);
+    const settings = JSON.parse(read(root, ".claude/settings.json"));
+    settings.permissions = { allow: ["Bash(npm test)"] };
+    settings.hooks.Stop.push({ hooks: [{ type: "command", command: "./mine.sh" }] });
+    writeFileSync(join(root, ".claude/settings.json"), JSON.stringify(settings));
+    sync(root);
+    expect(sync(root)).toEqual([]);
+    expect(read(root, "AGENTS.md")).toContain("Keep me.");
+    const after = JSON.parse(read(root, ".claude/settings.json"));
+    expect(after.permissions).toEqual({ allow: ["Bash(npm test)"] });
+    expect(after.hooks.Stop.flatMap((g: { hooks: { command: string }[] }) => g.hooks.map((h) => h.command))).toEqual([
+      "./mine.sh",
+      "npx --no-install agentcrew hook stop --harness claude-code",
+    ]);
+  });
+
+  it("removes files for a disabled role, but keeps hand-edited ones", () => {
+    const root = makeProject();
+    const cfgPath = join(root, "crew.config.yaml");
+    const cfg = parseYaml(read(root, "crew.config.yaml"));
+    cfg.roles.grader.enabled = false;
+    cfg.roles.scribe.enabled = false;
+    writeFileSync(cfgPath, JSON.stringify(cfg)); // JSON is valid YAML
+    writeFileSync(join(root, ".claude/agents/scribe.md"), "edited by hand");
+    const changes = sync(root);
+    expect(changes).toContainEqual({ path: ".claude/agents/grader.md", kind: "delete" });
+    expect(changes).toContainEqual({ path: ".claude/agents/scribe.md", kind: "keep-modified" });
+    expect(existsSync(join(root, ".codex/agents/grader.toml"))).toBe(false);
+    expect(read(root, ".claude/agents/scribe.md")).toBe("edited by hand");
+  });
+
+  it("only generates the enabled harnesses", () => {
+    const root = makeProject();
+    writeFileSync(join(root, "crew.config.yaml"), "version: 1\nharnesses: [codex]\nlead_harness: codex\n");
+    const paths = planAll(root, loadConfig(root)).map((f) => f.path);
+    expect(paths.some((p) => p.startsWith(".claude/"))).toBe(false);
+    expect(paths).toContain(".codex/hooks.json");
+    // previously generated Claude files are now stale and get removed
+    expect(computeChanges(root, planAll(root, loadConfig(root))).filter((c) => c.kind === "delete").length).toBeGreaterThan(4);
+  });
+});
+
+describe("hooks end to end", () => {
+  it("injects the most recent lessons at session start", async () => {
+    const root = makeProject();
+    writeFileSync(join(root, "team/lessons.md"), "## Active\n- [2026-11-01] Run the linter.\n- [2026-11-20] Never mock the database.\n");
+    for (const harness of ["claude-code", "codex"]) {
+      const out = await hook(root, "session-start", harness, { source: "startup" });
+      const ctx = JSON.parse(out.stdout).hookSpecificOutput.additionalContext as string;
+      expect(ctx).toContain("- [2026-11-01] Run the linter.\n- [2026-11-20] Never mock the database.");
+    }
+  });
+
+  it("denies protected paths and blocked commands", async () => {
+    const root = makeProject();
+    const deny = async (harness: string, input: Record<string, unknown>) => JSON.parse((await hook(root, "pre-tool", harness, input)).stdout || "{}").hookSpecificOutput?.permissionDecision;
+    expect(await deny("claude-code", { tool_name: "Edit", tool_input: { file_path: join(root, "evals", "golden", "t.md") } })).toBe("deny");
+    expect(await deny("claude-code", { tool_name: "Write", tool_input: { file_path: join(root, "src", "a.ts") } })).toBeUndefined();
+    expect(await deny("codex", { tool_name: "apply_patch", tool_input: { command: "*** Begin Patch\n*** Add File: config/.env.prod\n+A=1\n*** End Patch" } })).toBe("deny");
+    expect(await deny("codex", { tool_name: "Bash", tool_input: { command: "git  push --force" } })).toBe("deny");
+    expect(await deny("codex", { tool_name: "Bash", tool_input: { command: "git status" } })).toBeUndefined();
+  });
+
+  it("logs failed commands to the failure ledger", async () => {
+    const root = makeProject();
+    await hook(root, "post-tool", "claude-code", { hook_event_name: "PostToolUseFailure", tool_name: "Bash", tool_input: { command: "npm run build" }, error: "Exit code 1\nerror TS2322" });
+    await hook(root, "post-tool", "codex", { tool_name: "Bash", tool_input: { command: "ls" }, tool_response: "Exit code: 0\nOutput:\na" });
+    // Real Codex payload shape: no exit code, only the output → logged through an output pattern.
+    await hook(root, "post-tool", "codex", { hook_event_name: "PostToolUse", tool_name: "Bash", tool_input: { command: "npm run nope" }, tool_response: 'npm error Missing script: "nope"\n' });
+    await hook(root, "post-tool", "codex", { tool_name: "Bash", tool_input: { command: "echo ok" }, tool_response: "ok\n" });
+    const lines = read(root, "team/failures.jsonl").trim().split("\n").map((l) => JSON.parse(l));
+    expect(lines).toHaveLength(2);
+    expect(lines[0]).toMatchObject({ harness: "claude-code", command: "npm run build", exit_code: 1, detection: "exit-code" });
+    expect(lines[1]).toMatchObject({ harness: "codex", command: "npm run nope", detection: "output-pattern: npm error" });
+  });
+
+  it("can turn output-pattern detection off", async () => {
+    const root = makeProject();
+    writeFileSync(join(root, "crew.config.yaml"), `${read(root, "crew.config.yaml").replace("heuristic: true", "heuristic: false")}`);
+    await hook(root, "post-tool", "codex", { tool_name: "Bash", tool_input: { command: "npm run nope" }, tool_response: "npm error Missing script" });
+    expect(read(root, "team/failures.jsonl")).toBe("");
+  });
+
+  it("blocks 'done' while proofs fail, up to max_attempts, then hands back", async () => {
+    const root = makeProject();
+    // clean tree → nothing to verify
+    expect((await hook(root, "stop", "codex")).stdout).toBe("{}");
+
+    writeFileSync(join(root, "fail.flag"), "");
+    for (let i = 1; i <= 3; i++) {
+      const out = JSON.parse((await hook(root, "stop", "codex")).stdout);
+      expect(out.decision).toBe("block");
+      expect(out.reason).toContain(`attempt ${i}/3`);
+      expect(out.reason).toContain("$ npm test");
+    }
+    expect(JSON.parse((await hook(root, "stop", "codex")).stdout).systemMessage).toMatch(/after 3 attempts/);
+
+    unlinkSync(join(root, "fail.flag"));
+    writeFileSync(join(root, "feature.txt"), "work");
+    expect((await hook(root, "stop", "claude-code")).stdout).toBe("");
+  }, 60_000);
+
+  it("skips re-running proofs when nothing changed since the last green run", async () => {
+    const root = makeProject();
+    writeFileSync(join(root, "feature.txt"), "v1");
+    expect((await hook(root, "stop", "claude-code")).stdout).toBe("");
+    writeFileSync(join(root, "fail.flag"), ""); // would fail, but it is a new change → must re-run
+    expect(JSON.parse((await hook(root, "stop", "claude-code")).stdout).decision).toBe("block");
+  }, 60_000);
+
+  it("runs proofs on every stop outside git, and does nothing outside an agentcrew project", async () => {
+    const root = makeProject({ git: false });
+    writeFileSync(join(root, "fail.flag"), "");
+    expect(JSON.parse((await hook(root, "stop", "claude-code")).stdout).decision).toBe("block");
+    expect(await hook(tempDir(), "stop", "codex")).toEqual({ stdout: "{}", exitCode: 0 });
+  }, 60_000);
+
+  it("never breaks the session on bad input", async () => {
+    const root = makeProject();
+    expect(await runHook("stop", "codex", "{not json", { cwd: root })).toMatchObject({ exitCode: 1, stdout: "" });
+    expect(await runHook("nope", "codex", "{}", { cwd: root })).toMatchObject({ exitCode: 1 });
+    expect(await runHook("stop", "cursor", "{}", { cwd: root })).toMatchObject({ exitCode: 1 });
+  });
+});

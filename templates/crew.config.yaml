@@ -1,0 +1,47 @@
+# yaml-language-server: $schema=./node_modules/agentcrew/schema.json
+# agentcrew — your agent team, defined once. Run `agentcrew sync` after editing.
+version: 1
+
+# Harnesses to generate native config for (Claude Code: .claude/, Codex: .codex/ + .agents/).
+harnesses: [claude-code, codex]
+lead_harness: claude-code
+
+# Model aliases used by roles. Omit a harness to inherit the session's model there.
+models:
+  strong: { claude-code: opus, effort: high }    # add codex: <model id> to pin a Codex model
+  cheap:  { claude-code: haiku, effort: low }
+
+# Roles. Prompts live in .crew/roles/<name>.md.
+#   access:  edit | readonly | memory-only
+#   harness: same | other (a different provider than the one that did the work) | claude-code | codex
+roles:
+  lead:   { mode: main, model: strong, access: edit, max_files: 1 }
+  worker: { model: cheap, access: edit, isolation: worktree, parallel: 3 }
+  critic: { model: strong, access: readonly, harness: other }
+  scribe: { model: cheap, access: memory-only }
+  grader: { model: strong, access: readonly, harness: other }
+
+# Commands that prove the work is done. The Stop hook re-runs them before an agent may finish.
+# Per-OS variant:  - { run: "./gradlew test", windows: "gradlew.bat test" }
+proof:
+{{proof}}
+
+hooks:
+  command: npx --no-install agentcrew   # or just `agentcrew` if installed globally (faster)
+  inject_lessons: { enabled: true, max: 12 }
+  log_failures: { enabled: true, heuristic: true }   # heuristic: detect failures from output when the harness gives no exit code (Codex)
+  verify_before_stop: { enabled: true, max_attempts: 3, timeout_s: 300 }
+  guardrails: { enabled: true }
+
+memory:
+  dir: team
+  max_active_lessons: 40
+  max_new_per_run: 5
+
+loops:
+  fix_rounds: 2
+
+guardrails:
+  protected_paths: ["evals/**", "team/scoreboard.md", ".env*"]
+  blocked_commands: ["git push", "npm publish"]
+  never: ["delete or skip tests", "loosen assertions to make tests pass", "deploy"]
