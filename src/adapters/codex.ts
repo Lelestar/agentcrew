@@ -101,7 +101,7 @@ export function detectShellFailure(resp: unknown): { failed: boolean | "unknown"
 
 /** Token usage and last error from `codex exec --json` events (one JSON object per line). */
 export function codexEvents(stdout: string): { usage: Usage; error?: string } {
-  const usage: Usage = { tokens_in: 0, tokens_out: 0 };
+  const usage: Usage = { tokens_in: 0, tokens_cached: 0, tokens_out: 0 };
   let error: string | undefined;
   for (const line of stdout.split(/\r?\n/)) {
     if (!line.startsWith("{")) continue;
@@ -113,8 +113,11 @@ export function codexEvents(stdout: string): { usage: Usage; error?: string } {
     }
     if (e.type === "turn.completed") {
       const u = obj(e.usage);
-      usage.tokens_in += typeof u.input_tokens === "number" ? u.input_tokens : 0;
-      usage.tokens_out += (typeof u.output_tokens === "number" ? u.output_tokens : 0) + (typeof u.reasoning_output_tokens === "number" ? u.reasoning_output_tokens : 0);
+      const n = (v: unknown) => (typeof v === "number" ? v : 0);
+      // OpenAI usage: input_tokens includes the cached ones, output_tokens includes reasoning_output_tokens.
+      usage.tokens_cached += n(u.cached_input_tokens);
+      usage.tokens_in += Math.max(0, n(u.input_tokens) - n(u.cached_input_tokens));
+      usage.tokens_out += n(u.output_tokens);
     }
     if (e.type === "error") error = str(e.message) ?? error;
     if (e.type === "turn.failed") error = str(obj(e.error).message) ?? error;

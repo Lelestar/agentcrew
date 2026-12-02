@@ -62,9 +62,17 @@ export interface HeadlessInvocation {
   finalText(stdout: string): { text?: string; error?: string; usage?: Usage };
 }
 
-/** What a headless run consumed. Claude Code reports a cost; Codex only tokens. */
+/**
+ * What a headless run consumed. Input read from the prompt cache is counted apart: it is most of an agent's input
+ * and is billed (and counted against subscription limits) far below new input.
+ */
 export interface Usage {
+  /** New input tokens (Claude: including cache writes). */
   tokens_in: number;
+  /** Input tokens read from the prompt cache. */
+  tokens_cached: number;
+  /** Output tokens, reasoning included. */
   tokens_out: number;
+  /** Claude Code's estimate at API prices, also when the session runs on a subscription. Codex reports none. */
   cost_usd?: number;
 }

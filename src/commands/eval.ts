@@ -1,4 +1,4 @@
-import { mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
@@ -49,7 +49,8 @@ export interface EvalRun {
   week: string;
   harness: HarnessId;
   tasks: TaskResult[];
-  summary: { tasks: number; graded: number; score?: number; rounds?: number; cost_usd?: number; tokens?: number };
+  /** Per-task averages. tokens = new input + output; tokens_cached = input read from the prompt cache. */
+  summary: { tasks: number; graded: number; score?: number; rounds?: number; cost_usd?: number; tokens?: number; tokens_cached?: number };
 }
 
 export interface EvalOptions {
@@ -225,12 +226,22 @@ async function workAndGrade(root: string, cfg: Config, task: GoldenTask, wt: Eva
   return { ...result, score, items, note: graded.value.note };
 }
 
+const kTok = (n: number) => `${n < 10_000 ? (n / 1000).toFixed(1) : Math.round(n / 1000)}k`;
+
+/** "45k tok + 420k cached · ~$0.49 API": tokens first, since a subscription is not billed per token at API prices. */
+export function usageText(u: { cost_usd?: number; tokens?: number; cached?: number }): string {
+  const parts: string[] = [];
+  if (u.tokens !== undefined) parts.push(`${kTok(u.tokens)} tok${u.cached ? ` + ${kTok(u.cached)} cached` : ""}`);
+  if (u.cost_usd !== undefined) parts.push(`~$${u.cost_usd.toFixed(2)} API`);
+  return parts.join(" · ");
+}
+
 const avg = (xs: number[]) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : undefined);
 
 export function summarize(tasks: TaskResult[]): EvalRun["summary"] {
   const graded = tasks.filter((t) => t.score !== undefined);
   const costs = tasks.map((t) => t.usage?.cost_usd).filter((c): c is number => c !== undefined);
-  const tokens = tasks.map((t) => t.usage && t.usage.tokens_in + t.usage.tokens_out).filter((c): c is number => c !== undefined);
+  const used = tasks.flatMap((t) => (t.usage ? [t.usage] : []));
   const rounds = tasks.map((t) => t.rejects_before_accept).filter((r): r is number => typeof r === "number");
   const r1 = (x?: number) => (x === undefined ? undefined : Math.round(x * 10) / 10);
   return {
@@ -239,7 +250,8 @@ export function summarize(tasks: TaskResult[]): EvalRun["summary"] {
     score: r1(avg(graded.map((t) => t.score!))),
     rounds: r1(avg(rounds)),
     cost_usd: costs.length ? Math.round(avg(costs)! * 100) / 100 : undefined,
-    tokens: tokens.length ? Math.round(avg(tokens)!) : undefined,
+    tokens: used.length ? Math.round(avg(used.map((u) => u.tokens_in + u.tokens_out))!) : undefined,
+    tokens_cached: used.length ? Math.round(avg(used.map((u) => u.tokens_cached))!) : undefined,
   };
 }
 
@@ -259,8 +271,7 @@ export function lessonChurn(changelog: string, now: Date): { added: number; reti
 
 export function scoreboardRow(run: EvalRun, churn: { added: number; retired: number }): string {
   const s = run.summary;
-  const tokens = s.tokens === undefined ? "" : `${Math.round(s.tokens / 1000)}k tok`;
-  const cost = [s.cost_usd === undefined ? "" : `$${s.cost_usd.toFixed(2)}`, tokens].filter(Boolean).join(" · ") || "—";
+  const cost = usageText({ cost_usd: s.cost_usd, tokens: s.tokens, cached: s.tokens_cached }) || "—";
   const cells = [
     `${run.week}${run.label ? ` · ${run.label}` : ""}`,
     s.score === undefined ? "—" : `${s.score}/10 (${s.graded}/${s.tasks})`,
@@ -299,7 +310,7 @@ export async function runEval(root: string, cfg: Config, opts: EvalOptions = {})
   if (!tasks.length) throw new ConfigError(`No golden tasks in ${cfg.eval.dir}/. Write some first (skill: write-golden-task).`);
 
   const now = opts.now ?? new Date();
-  const id = `${now.toISOString().slice(0, 19).replace(/:/g, "-")}${opts.label ? `-${opts.label.replace(/[^\w.-]+/g, "_")}` : ""}`;
+  const stem = `${now.toISOString().slice(0, 19).replace(/:/g, "-")}${opts.label ? `-${opts.label.replace(/[^\w.-]+/g, "_")}` : ""}`;
   const results: TaskResult[] = [];
   for (const [i, task] of tasks.entries()) {
     opts.onProgress?.(`[${i + 1}/${tasks.length}] ${task.name}`);
@@ -307,10 +318,14 @@ export async function runEval(root: string, cfg: Config, opts: EvalOptions = {})
     opts.onProgress?.(`  → ${r.score !== undefined ? `${r.score}/10` : r.status}${r.error ? ` (${r.error.split("\n")[0]})` : ""}`);
     results.push(r);
   }
+  // Two runs in the same second (or with the same label) must not overwrite each other's report.
+  const resultsDir = join(root, cfg.eval.results_dir);
+  let id = stem;
+  for (let n = 2; existsSync(join(resultsDir, `${id}.json`)); n++) id = `${stem}-${n}`;
   const run: EvalRun = { id, ...(opts.label ? { label: opts.label } : {}), date: now.toISOString(), week: isoWeek(now), harness, tasks: results, summary: summarize(results) };
 
-  mkdirSync(join(root, cfg.eval.results_dir), { recursive: true });
-  writeFileSync(join(root, cfg.eval.results_dir, `${id}.json`), `${JSON.stringify(run, null, 2)}\n`);
+  mkdirSync(resultsDir, { recursive: true });
+  writeFileSync(join(resultsDir, `${id}.json`), `${JSON.stringify(run, null, 2)}\n`);
   const board = join(root, cfg.memory.dir, "scoreboard.md");
   const churn = lessonChurn(readText(changelogPath(root, cfg.memory.dir)) ?? "", now);
   writeFileSync(board, appendScoreboardRow(readText(board), scoreboardRow(run, churn)));
@@ -323,8 +338,7 @@ export function formatEval(run: EvalRun, cfg: Config): string {
     const head = t.score !== undefined ? `${t.score}/10` : t.status.toUpperCase();
     const extra = [
       t.duration_s !== undefined ? `${t.duration_s}s` : "",
-      t.usage?.cost_usd !== undefined ? `$${t.usage.cost_usd.toFixed(2)}` : "",
-      t.usage ? `${Math.round((t.usage.tokens_in + t.usage.tokens_out) / 1000)}k tok` : "",
+      t.usage ? usageText({ cost_usd: t.usage.cost_usd, tokens: t.usage.tokens_in + t.usage.tokens_out, cached: t.usage.tokens_cached }) : "",
       t.reviews ? `${t.reviews} review(s)` : "",
       t.proofs_ok === false ? "proof RED" : "",
     ].filter(Boolean);

@@ -110,9 +110,9 @@ describe("agentcrew eval", { timeout: 60_000 }, () => {
       score: 5,
       proofs_ok: true,
       reviews: 0,
-      usage: { tokens_in: 1000, tokens_out: 200, cost_usd: 0.5 },
+      usage: { tokens_in: 10, tokens_cached: 990, tokens_out: 200, cost_usd: 0.5 },
     });
-    expect(run.summary).toMatchObject({ tasks: 1, graded: 1, score: 5, cost_usd: 0.5, tokens: 1200 });
+    expect(run.summary).toMatchObject({ tasks: 1, graded: 1, score: 5, cost_usd: 0.5, tokens: 210, tokens_cached: 990 });
 
     // The agent: edit mode, team hooks active (not nested), current lessons, no access to the golden tasks.
     const agent = cli.call("claude-edit");
@@ -130,7 +130,7 @@ describe("agentcrew eval", { timeout: 60_000 }, () => {
     // Recorded, and the worktree is gone.
     const report = JSON.parse(read(root, "evals/results/2026-12-02T10-00-00-baseline.json"));
     expect(report.tasks[0].items[1]).toMatchObject({ n: 2, pass: false, evidence: "no test" });
-    expect(read(root, "team/scoreboard.md")).toContain("| 2026-W49 · baseline | 5/10 (1/1) | — | $0.50 · 1k tok | — | +0 / −0 |");
+    expect(read(root, "team/scoreboard.md")).toContain("| 2026-W49 · baseline | 5/10 (1/1) | — | 0.2k tok + 1.0k cached · ~$0.50 API | — | +0 / −0 |");
     expect(existsSync(agent.cwd)).toBe(false);
     const worktrees = spawnSync("git", ["worktree", "list"], { cwd: root, encoding: "utf8" }).stdout.trim().split("\n");
     expect(worktrees).toHaveLength(1);
@@ -141,7 +141,7 @@ describe("agentcrew eval", { timeout: 60_000 }, () => {
     const root = projectWithTask();
     const cli = fakeClis();
     const run = await runEval(root, loadConfig(root), { harness: "codex", hooksCommand: "node x.js" });
-    expect(run.tasks[0]).toMatchObject({ harness: "codex", score: 0, note: "The agent changed nothing.", usage: { tokens_in: 3000, tokens_out: 150 } });
+    expect(run.tasks[0]).toMatchObject({ harness: "codex", score: 0, note: "The agent changed nothing.", usage: { tokens_in: 2000, tokens_cached: 1000, tokens_out: 100 } });
     expect(cli.calls()).toEqual(["codex-edit"]);
   });
 
@@ -165,12 +165,14 @@ describe("agentcrew eval", { timeout: 60_000 }, () => {
     fakeClis();
     vi.stubEnv("FAKE_AGENT_WRITE", "work.js");
     answer({ items: [], note: "nothing verified" });
-    let run = await runEval(root, loadConfig(root), { keep: true, hooksCommand: "node x.js" });
+    const now = new Date("2026-12-02T10:00:00Z"); // same second for both runs: the second report must not overwrite the first
+    let run = await runEval(root, loadConfig(root), { keep: true, now, hooksCommand: "node x.js" });
     expect(run.tasks[0]!.score).toBe(0);
     expect(existsSync(join(run.tasks[0]!.worktree!, "work.js"))).toBe(true);
 
     writeFileSync(join(root, "crew.config.yaml"), `${read(root, "crew.config.yaml").replace(/^eval:\n {2}setup: .*$/m, 'eval:\n  setup: [\'node -e "process.exit(4)"\']')}`);
-    run = await runEval(root, loadConfig(root), { hooksCommand: "node x.js" });
+    run = await runEval(root, loadConfig(root), { now, hooksCommand: "node x.js" });
+    expect(run.id).toBe("2026-12-02T10-00-00-2");
     expect(run.tasks[0]).toMatchObject({ status: "setup-error" });
     expect(run.tasks[0]!.error).toContain("exit code 4");
     expect(readdirSync(join(root, "evals/results"))).toHaveLength(2);

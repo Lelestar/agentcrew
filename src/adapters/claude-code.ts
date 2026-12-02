@@ -148,7 +148,8 @@ export const claudeCode: HarnessAdapter = {
         const u = obj(out.usage);
         const n = (v: unknown) => (typeof v === "number" ? v : 0);
         const usage = {
-          tokens_in: n(u.input_tokens) + n(u.cache_creation_input_tokens) + n(u.cache_read_input_tokens),
+          tokens_in: n(u.input_tokens) + n(u.cache_creation_input_tokens),
+          tokens_cached: n(u.cache_read_input_tokens),
           tokens_out: n(u.output_tokens),
           ...(typeof out.total_cost_usd === "number" ? { cost_usd: out.total_cost_usd } : {}),
         };

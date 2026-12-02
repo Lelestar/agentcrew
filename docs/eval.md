@@ -1,0 +1,75 @@
+# Golden-task exam
+
+The exam tells you whether the team gets better or worse as its lessons and config change.
+
+## Writing golden tasks
+
+A golden task is a real past task of your project, with a checklist a grader can verify. It is one markdown file in `evals/golden/`:
+
+```markdown
+---
+base: 3f2c1a9        # optional: start from the code as it was before the change (default: HEAD)
+setup: [npm ci]      # optional: replaces eval.setup for this task
+timeout_min: 20      # optional: replaces eval.timeout_min
+---
+# Add a --json flag to the report command
+
+## Task
+What you would have asked the agent, in your words.
+
+## Context
+Optional: pointers a new teammate would need.
+
+## Checklist
+1. `report --json` prints valid JSON with the same fields as the text output
+2. A test covers the flag
+3. The README documents it
+
+## Out of scope
+Optional: what the agent must not touch.
+```
+
+The agent sees everything except the checklist. Write checklist items the grader can check from the diff and the code: "a test covers X", not "the code is clean". The `write-golden-task` skill drafts a task with you, and `agentcrew eval --list` checks the files. Files named `README.md` or starting with `_` are skipped. Aim for 10 to 20 tasks.
+
+## Running the exam
+
+```sh
+agentcrew eval                              # every task, team on lead_harness
+agentcrew eval add-json-flag --keep         # one task, and keep its worktree to look at
+agentcrew eval --harness codex --label codex-team
+```
+
+For each task, `eval`:
+
+1. Creates a git worktree outside your project, at the task's `base`. It copies the *current* team into it (config, `.crew/`, active lessons, committed or not) and runs `sync`. It removes the golden tasks, so the agent never sees a checklist.
+2. Runs `eval.setup` (the dependency install `init` guessed) and commits, so the agent's work is exactly the diff from there.
+3. Runs the lead headless on the task, with its hooks and its critic. Edits are allowed, and so are shell commands (`eval.allow_shell`).
+4. Records the diff, runs the proofs and counts the team's own reviews.
+5. Asks the grader (the other provider by default) to pass or fail each checklist item, with evidence. The score is the share of items passed, out of 10. If the agent changed nothing, the score is 0 and no grader is called.
+6. Removes the worktree, along with any worktree the agent's subagents left in your checkout.
+
+## Results
+
+Each run writes `evals/results/<run>.json` with every task's status, checklist items, evidence and usage, and adds a row to `team/scoreboard.md`:
+
+| Column | Meaning |
+|---|---|
+| Exam score | Average score, with graded tasks / tasks. |
+| Rounds to ACCEPT | REJECTs before the first ACCEPT of the team's own critic. |
+| Cost / task | Tokens and, for Claude Code, an API-price estimate. See below. |
+| Human corrections | Not measured yet. |
+| Lessons +/- | Lessons added and retired over the past 7 days, from `team/changelog.md`. |
+
+### What "cost" means
+
+- **New tokens** are input that was not in the prompt cache, plus output (reasoning included).
+- **Cached tokens** are input re-read from the prompt cache. They are most of an agent's input, because every turn re-sends the conversation, and they cost far less.
+- **`~$ API`** is the cost Claude Code computes at API list prices. It is printed even when the session runs on a subscription (Pro, Max, ChatGPT plans), where you pay nothing per token: there, read it as a relative measure. Codex reports tokens only.
+
+On a subscription, what an eval really consumes is a share of your usage limits. Neither CLI reports that share in headless mode. Tokens and time are the best proxy: compare them between runs of the same tasks, not with API prices.
+
+As an order of magnitude, a small task takes one to five minutes per run.
+
+## Codex teams
+
+A Codex team runs with `codex exec -s workspace-write`. Its hooks work, but its critic usually cannot run `agentcrew review` from inside the sandbox, and `codex exec` cannot ask you to approve running it outside. See [harness notes](harnesses.md#codex-sandbox). `eval.codex_sandbox: danger-full-access` removes the sandbox for the eval agent, which then has access to the whole machine.
