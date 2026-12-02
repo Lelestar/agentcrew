@@ -7,11 +7,14 @@ description: Turn a real past task into a golden task for evals/golden. Use when
 Draft `evals/golden/<kebab-name>.md` from a real task this project actually had. Shape:
 
 ```
+---
+base: <commit just before the real change was made>
+---
 # <title>
 ## Task
 <the request exactly as a human would give it>
 ## Context
-<starting commit or setup, constraints>
+<constraints, where to look>
 ## Checklist
 1. <gradable item — observable in code, tests or output>
 2. …   (5 to 8 items)
@@ -19,5 +22,9 @@ Draft `evals/golden/<kebab-name>.md` from a real task this project actually had.
 <what the team must not do>
 ```
 
-Items must be verifiable by the grader without guessing. Never write the solution in the file.
+- `base` makes the task start from the code as it was before the change (find it with `git log`).
+- Items must be verifiable by the grader without guessing. Never write the solution in the file.
+- The agent never sees the checklist: put everything it needs to know in Task and Context.
+
 Golden tasks are protected: agents cannot edit `evals/` (guardrail), so show the draft to the human and let them save it.
+Check it with `agentcrew eval --list`.

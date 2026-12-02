@@ -1,0 +1,351 @@
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { z } from "zod";
+import type { Usage } from "../adapters/types.js";
+import { type Config, ConfigError, HARNESS_IDS, type HarnessId, resolveRoleHarness, roleMode } from "../core/config.js";
+import { readText } from "../core/fsutil.js";
+import { diffForReview, requireGitRepo } from "../core/git.js";
+import { type GoldenTask, loadGoldenTasks } from "../core/golden.js";
+import { roleModel, runAgent, runHeadless } from "../core/headless.js";
+import { changelogPath, readJsonl, type ReviewEntry, reviewsPath } from "../core/memory.js";
+import { formatProofFailure, type ProofResult, runProofs } from "../core/proof.js";
+import { loadTeam } from "../core/roles.js";
+import { createEvalWorktree, type EvalWorktree, freezeEvalWorktree, removeEvalWorktree } from "../core/worktree.js";
+import { runtimePaths } from "../hooks/handlers.js";
+
+export interface ItemResult {
+  n: number;
+  item: string;
+  pass: boolean;
+  evidence: string;
+}
+
+export interface TaskResult {
+  task: string;
+  title: string;
+  /** done = the agent finished and was graded; agent-error = it failed or timed out (what it did is still graded). */
+  status: "done" | "agent-error" | "grader-error" | "setup-error" | "invalid";
+  error?: string;
+  harness: HarnessId;
+  model?: string;
+  duration_s?: number;
+  usage?: Usage;
+  proofs_ok?: boolean;
+  /** Reviews the team ran during the task, and the REJECTs before the first ACCEPT. */
+  reviews?: number;
+  rejects_before_accept?: number | null;
+  grader?: HarnessId;
+  score?: number;
+  items?: ItemResult[];
+  note?: string;
+  worktree?: string;
+}
+
+export interface EvalRun {
+  id: string;
+  label?: string;
+  date: string;
+  week: string;
+  harness: HarnessId;
+  tasks: TaskResult[];
+  summary: { tasks: number; graded: number; score?: number; rounds?: number; cost_usd?: number; tokens?: number };
+}
+
+export interface EvalOptions {
+  tasks?: string[];
+  harness?: string;
+  label?: string;
+  keep?: boolean;
+  now?: Date;
+  /** Command the eval worktrees' hooks call. Default: this agentcrew, run by node. */
+  hooksCommand?: string;
+  onProgress?: (line: string) => void;
+}
+
+const GradeSchema = z.object({
+  items: z.array(z.object({ n: z.number().int(), pass: z.boolean(), evidence: z.string() })),
+  note: z.string(),
+});
+type Grade = z.infer<typeof GradeSchema>;
+
+export const GRADE_JSON_SCHEMA = {
+  type: "object",
+  additionalProperties: false,
+  required: ["items", "note"],
+  properties: {
+    items: {
+      type: "array",
+      items: {
+        type: "object",
+        additionalProperties: false,
+        required: ["n", "pass", "evidence"],
+        properties: { n: { type: "integer" }, pass: { type: "boolean" }, evidence: { type: "string" } },
+      },
+    },
+    note: { type: "string" },
+  },
+};
+
+/** ISO-8601 week, e.g. 2026-W49. */
+export function isoWeek(d: Date): string {
+  const t = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()));
+  const day = t.getUTCDay() || 7;
+  t.setUTCDate(t.getUTCDate() + 4 - day);
+  const yearStart = new Date(Date.UTC(t.getUTCFullYear(), 0, 1));
+  const week = Math.ceil(((t.getTime() - yearStart.getTime()) / 86_400_000 + 1) / 7);
+  return `${t.getUTCFullYear()}-W${String(week).padStart(2, "0")}`;
+}
+
+function defaultHooksCommand(): string {
+  const cli = fileURLToPath(new URL("../cli.js", import.meta.url)).replace(/\\/g, "/");
+  return `node "${cli}"`;
+}
+
+export function agentPrompt(task: GoldenTask): string {
+  return [
+    task.prompt,
+    "",
+    "---",
+    "You are working without a human: nobody will answer questions, so make reasonable choices and note them.",
+    "Do the whole task following AGENTS.md (proof, review, team memory). Do not push or publish anything.",
+    "When you are done, reply with a short summary of what you changed and how you checked it.",
+  ].join("\n");
+}
+
+export function gradePrompt(rolePrompt: string, task: GoldenTask, ctx: { proofs: ProofResult[]; diff: string; truncated: boolean; agentSummary?: string }): string {
+  const out = [rolePrompt.trim(), "", "---", "", "# Headless grading (agentcrew eval)", ""];
+  out.push("These instructions replace any other answer format above. Do not modify any file.");
+  out.push("- Grade each checklist item below: `pass` only if you verified it in the code, the diff or the proof results. An item you cannot verify fails.");
+  out.push("- `evidence`: `file:line` or the output that shows it, in one sentence.");
+  out.push("- `note`: one sentence on the overall result.");
+  out.push("", `## Task: ${task.title}`, task.prompt, "", "## Checklist");
+  task.checklist.forEach((c, i) => out.push(`${i + 1}. ${c}`));
+  out.push("", "## Proof commands (run by agentcrew after the agent finished)");
+  if (!ctx.proofs.length) out.push("(none configured)");
+  else out.push(ctx.proofs.every((p) => p.ok) ? `All pass: ${ctx.proofs.map((p) => `\`${p.command}\``).join(", ")}` : formatProofFailure(ctx.proofs));
+  if (ctx.agentSummary) out.push("", "## The agent's own summary (a claim, not evidence)", ctx.agentSummary.slice(0, 3000));
+  out.push("", "## The agent's changes", ctx.truncated ? "The diff is cut: read the files yourself for the rest." : "", "```diff", ctx.diff, "```");
+  out.push("", "## Answer", "Reply with one JSON object and nothing else:", '{"items": [{"n": 1, "pass": true, "evidence": "..."}], "note": "..."}');
+  return out.join("\n");
+}
+
+function leadRole(cfg: Config): string | undefined {
+  return Object.entries(cfg.roles).find(([name, r]) => r.enabled && roleMode(name, r) === "main")?.[0];
+}
+
+/** REJECTs before the first ACCEPT (null when the team never got an ACCEPT). */
+function reviewRounds(entries: ReviewEntry[]): { reviews: number; rejects: number | null } {
+  const firstAccept = entries.findIndex((e) => e.verdict === "ACCEPT");
+  return { reviews: entries.length, rejects: firstAccept === -1 ? null : entries.slice(0, firstAccept).filter((e) => e.verdict === "REJECT").length };
+}
+
+async function runTask(root: string, cfg: Config, task: GoldenTask, harness: HarnessId, opts: EvalOptions): Promise<TaskResult> {
+  const lead = leadRole(cfg);
+  const { model } = lead ? roleModel(cfg, lead, harness) : {};
+  const result: TaskResult = { task: task.name, title: task.title, status: "done", harness, ...(model ? { model } : {}) };
+  if (task.problems.length) return { ...result, status: "invalid", error: task.problems.join("; ") };
+
+  let wt: EvalWorktree;
+  try {
+    wt = createEvalWorktree(root, cfg, { base: task.base, hooksCommand: opts.hooksCommand ?? defaultHooksCommand() });
+  } catch (e) {
+    return { ...result, status: "setup-error", error: (e as Error).message };
+  }
+  try {
+    const r = await workAndGrade(root, cfg, task, wt, result, opts);
+    return opts.keep ? { ...r, worktree: wt.dir } : r;
+  } finally {
+    if (!opts.keep) removeEvalWorktree(root, wt);
+  }
+}
+
+async function workAndGrade(root: string, cfg: Config, task: GoldenTask, wt: EvalWorktree, result: TaskResult, opts: EvalOptions): Promise<TaskResult> {
+  const { harness, model } = result;
+  const lead = leadRole(cfg);
+  const effort = lead ? roleModel(cfg, lead, harness).effort : undefined;
+
+  // 0. Dependencies, then freeze: the agent's work is exactly the diff from this commit.
+  const setup = task.setup ?? cfg.eval.setup;
+  if (setup.length) {
+    opts.onProgress?.(`  setup: ${setup.length} command(s)`);
+    const s = await runProofs(setup, { cwd: wt.dir, budgetMs: 20 * 60_000, tailLines: 20 });
+    if (s.some((r) => !r.ok)) return { ...result, status: "setup-error", error: `setup failed:\n${formatProofFailure(s)}` };
+  }
+  const setupCommit = freezeEvalWorktree(wt);
+
+  // 1. The team does the task, with its hooks, in the throwaway worktree.
+  opts.onProgress?.(`  agent: ${harness}${model ? ` (${model})` : ""} working…`);
+  const timeoutMs = (task.timeoutMin ?? cfg.eval.timeout_min) * 60_000;
+  const agent = await runAgent(
+    cfg,
+    harness,
+    { cwd: wt.dir, prompt: agentPrompt(task), model, effort, tools: "edit", allowShell: cfg.eval.allow_shell, trustProjectHooks: cfg.eval.trust_codex_hooks, fullAccess: cfg.eval.codex_sandbox === "danger-full-access" },
+    timeoutMs,
+    { nested: false },
+  );
+  Object.assign(result, { duration_s: Math.round(agent.durationMs / 1000), ...(agent.usage ? { usage: agent.usage } : {}) });
+  if (!agent.ok) Object.assign(result, { status: "agent-error", error: agent.error });
+
+  // 2. Facts: what changed (before the proofs, which may leave artifacts), the proofs, the team's own reviews.
+  const diff = diffForReview(wt.dir, { base: setupCommit, ignore: runtimePaths(cfg), maxBytes: cfg.review.max_diff_kb * 1024 });
+  const v = cfg.hooks.verify_before_stop;
+  const proofs = cfg.proof.length ? await runProofs(cfg.proof, { cwd: wt.dir, budgetMs: v.timeout_s * 1000, tailLines: v.tail_lines }) : [];
+  const rounds = reviewRounds(readJsonl<ReviewEntry>(reviewsPath(wt.dir, cfg.memory.dir)).filter((e) => e.source === "model"));
+  Object.assign(result, { proofs_ok: proofs.every((p) => p.ok), reviews: rounds.reviews, rejects_before_accept: rounds.rejects });
+
+  // 3. The grader, on the other provider by default.
+  const graderRole = cfg.roles.grader?.enabled ? "grader" : undefined;
+  const grader = graderRole ? resolveRoleHarness(cfg.roles[graderRole]!, cfg, harness) : harness;
+  result.grader = grader;
+  if (!diff.files.length) {
+    return { ...result, score: 0, items: task.checklist.map((item, i) => ({ n: i + 1, item, pass: false, evidence: "no changes" })), note: "The agent changed nothing." };
+  }
+  opts.onProgress?.(`  grader: ${grader}…`);
+  const rolePrompt = graderRole ? (loadTeam(root, cfg).roles.find((r) => r.name === graderRole)?.prompt ?? "") : "You are the grader.";
+  const g = graderRole ? roleModel(cfg, graderRole, grader) : {};
+  const graded = await runHeadless<Grade>(
+    cfg,
+    grader,
+    {
+      cwd: wt.dir,
+      prompt: gradePrompt(rolePrompt, task, { proofs, diff: diff.text, truncated: diff.truncated, agentSummary: agent.ok ? agent.value : undefined }),
+      model: g.model,
+      effort: g.effort,
+      schema: GRADE_JSON_SCHEMA,
+      tools: "readonly",
+    },
+    (x) => GradeSchema.parse(x),
+    cfg.review.timeout_s * 1000,
+  );
+  if (!graded.ok) return { ...result, status: "grader-error", error: [result.error, `grader: ${graded.error}`].filter(Boolean).join("\n") };
+  const byN = new Map(graded.value.items.map((i) => [i.n, i]));
+  const items = task.checklist.map((item, i) => ({ n: i + 1, item, pass: byN.get(i + 1)?.pass === true, evidence: byN.get(i + 1)?.evidence ?? "not graded" }));
+  const score = Math.round((100 * items.filter((i) => i.pass).length) / items.length) / 10;
+  return { ...result, score, items, note: graded.value.note };
+}
+
+const avg = (xs: number[]) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : undefined);
+
+export function summarize(tasks: TaskResult[]): EvalRun["summary"] {
+  const graded = tasks.filter((t) => t.score !== undefined);
+  const costs = tasks.map((t) => t.usage?.cost_usd).filter((c): c is number => c !== undefined);
+  const tokens = tasks.map((t) => t.usage && t.usage.tokens_in + t.usage.tokens_out).filter((c): c is number => c !== undefined);
+  const rounds = tasks.map((t) => t.rejects_before_accept).filter((r): r is number => typeof r === "number");
+  const r1 = (x?: number) => (x === undefined ? undefined : Math.round(x * 10) / 10);
+  return {
+    tasks: tasks.length,
+    graded: graded.length,
+    score: r1(avg(graded.map((t) => t.score!))),
+    rounds: r1(avg(rounds)),
+    cost_usd: costs.length ? Math.round(avg(costs)! * 100) / 100 : undefined,
+    tokens: tokens.length ? Math.round(avg(tokens)!) : undefined,
+  };
+}
+
+/** Lessons added and retired in the 7 days before `now`, from the changelog lines written by close / lessons retire. */
+export function lessonChurn(changelog: string, now: Date): { added: number; retired: number } {
+  const from = new Date(now.getTime() - 7 * 86_400_000).toISOString().slice(0, 10);
+  let added = 0;
+  let retired = 0;
+  for (const line of changelog.split(/\r?\n/)) {
+    const m = /^-\s+(\d{4}-\d{2}-\d{2})\s/.exec(line);
+    if (!m || m[1]! < from) continue;
+    added += Number(/\+(\d+) lesson/.exec(line)?.[1] ?? 0);
+    retired += Number(/retired (\d+)/.exec(line)?.[1] ?? 0);
+  }
+  return { added, retired };
+}
+
+export function scoreboardRow(run: EvalRun, churn: { added: number; retired: number }): string {
+  const s = run.summary;
+  const tokens = s.tokens === undefined ? "" : `${Math.round(s.tokens / 1000)}k tok`;
+  const cost = [s.cost_usd === undefined ? "" : `$${s.cost_usd.toFixed(2)}`, tokens].filter(Boolean).join(" · ") || "—";
+  const cells = [
+    `${run.week}${run.label ? ` · ${run.label}` : ""}`,
+    s.score === undefined ? "—" : `${s.score}/10 (${s.graded}/${s.tasks})`,
+    s.rounds === undefined ? "—" : String(s.rounds),
+    cost,
+    "—",
+    `+${churn.added} / −${churn.retired}`,
+  ];
+  return `| ${cells.join(" | ")} |`;
+}
+
+/** Appends a row to the scoreboard table (creating the table if the file has none). */
+export function appendScoreboardRow(markdown: string | undefined, row: string): string {
+  const header = "| Week | Exam score | Rounds to ACCEPT | Cost / task | Human corrections | Lessons +/- |\n|------|-----------:|-----------------:|------------:|------------------:|------------:|";
+  const text = (markdown ?? "# Scoreboard\n").replace(/\r\n/g, "\n").replace(/\s*$/, "\n");
+  const lines = text.split("\n");
+  let last = -1;
+  lines.forEach((l, i) => {
+    if (l.startsWith("|")) last = i;
+  });
+  if (last === -1) return `${text}\n${header}\n${row}\n`;
+  lines.splice(last + 1, 0, row);
+  return lines.join("\n");
+}
+
+export async function runEval(root: string, cfg: Config, opts: EvalOptions = {}): Promise<EvalRun> {
+  requireGitRepo(root, "agentcrew eval (each task runs in a git worktree)");
+  if (opts.harness && !(HARNESS_IDS as readonly string[]).includes(opts.harness)) throw new ConfigError(`--harness: unknown harness '${opts.harness}'`);
+  const harness = (opts.harness as HarnessId | undefined) ?? cfg.lead_harness;
+  let tasks = loadGoldenTasks(root, cfg);
+  if (opts.tasks?.length) {
+    const unknown = opts.tasks.filter((t) => !tasks.some((x) => x.name === t));
+    if (unknown.length) throw new ConfigError(`Unknown golden task(s): ${unknown.join(", ")} (see '${cfg.eval.dir}/').`);
+    tasks = tasks.filter((t) => opts.tasks!.includes(t.name));
+  }
+  if (!tasks.length) throw new ConfigError(`No golden tasks in ${cfg.eval.dir}/. Write some first (skill: write-golden-task).`);
+
+  const now = opts.now ?? new Date();
+  const id = `${now.toISOString().slice(0, 19).replace(/:/g, "-")}${opts.label ? `-${opts.label.replace(/[^\w.-]+/g, "_")}` : ""}`;
+  const results: TaskResult[] = [];
+  for (const [i, task] of tasks.entries()) {
+    opts.onProgress?.(`[${i + 1}/${tasks.length}] ${task.name}`);
+    const r = await runTask(root, cfg, task, harness, opts);
+    opts.onProgress?.(`  → ${r.score !== undefined ? `${r.score}/10` : r.status}${r.error ? ` (${r.error.split("\n")[0]})` : ""}`);
+    results.push(r);
+  }
+  const run: EvalRun = { id, ...(opts.label ? { label: opts.label } : {}), date: now.toISOString(), week: isoWeek(now), harness, tasks: results, summary: summarize(results) };
+
+  mkdirSync(join(root, cfg.eval.results_dir), { recursive: true });
+  writeFileSync(join(root, cfg.eval.results_dir, `${id}.json`), `${JSON.stringify(run, null, 2)}\n`);
+  const board = join(root, cfg.memory.dir, "scoreboard.md");
+  const churn = lessonChurn(readText(changelogPath(root, cfg.memory.dir)) ?? "", now);
+  writeFileSync(board, appendScoreboardRow(readText(board), scoreboardRow(run, churn)));
+  return run;
+}
+
+export function formatEval(run: EvalRun, cfg: Config): string {
+  const out = [`agentcrew eval ${run.id} (team on ${run.harness})`, ""];
+  for (const t of run.tasks) {
+    const head = t.score !== undefined ? `${t.score}/10` : t.status.toUpperCase();
+    const extra = [
+      t.duration_s !== undefined ? `${t.duration_s}s` : "",
+      t.usage?.cost_usd !== undefined ? `$${t.usage.cost_usd.toFixed(2)}` : "",
+      t.usage ? `${Math.round((t.usage.tokens_in + t.usage.tokens_out) / 1000)}k tok` : "",
+      t.reviews ? `${t.reviews} review(s)` : "",
+      t.proofs_ok === false ? "proof RED" : "",
+    ].filter(Boolean);
+    out.push(`- ${t.task}: ${head}${extra.length ? `  (${extra.join(", ")})` : ""}`);
+    for (const i of t.items?.filter((x) => !x.pass) ?? []) out.push(`    ✘ ${i.n}. ${i.item} — ${i.evidence}`);
+    if (t.note) out.push(`    ${t.note}`);
+    if (t.error) out.push(`    ${t.error.split("\n").slice(0, 4).join("\n    ")}`);
+    if (t.worktree) out.push(`    worktree kept: ${t.worktree}`);
+  }
+  const s = run.summary;
+  out.push("", `Score ${s.score ?? "—"}/10 over ${s.graded}/${s.tasks} graded task(s).`);
+  out.push(`Report: ${cfg.eval.results_dir}/${run.id}.json · row added to ${cfg.memory.dir}/scoreboard.md`);
+  return out.join("\n");
+}
+
+export function formatTaskList(tasks: GoldenTask[], cfg: Config): string {
+  if (!tasks.length) return `No golden tasks in ${cfg.eval.dir}/.`;
+  return tasks
+    .map((t) => {
+      const meta = [`${t.checklist.length} item(s)`, t.base ? `base ${t.base}` : "", t.timeoutMin ? `${t.timeoutMin} min` : ""].filter(Boolean).join(", ");
+      return `${t.problems.length ? "✘" : "✔"} ${t.name} — ${t.title} (${meta})${t.problems.map((p) => `\n    ${p}`).join("")}`;
+    })
+    .join("\n");
+}

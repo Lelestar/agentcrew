@@ -40,6 +40,17 @@ export function detectProof(root: string): string[] {
   return [];
 }
 
+/** Best-effort guess of how to install dependencies in a fresh checkout (used by eval worktrees). */
+export function detectSetup(root: string): string[] {
+  const has = (f: string) => existsSync(join(root, f));
+  if (has("pnpm-lock.yaml")) return ["pnpm install --frozen-lockfile"];
+  if (has("yarn.lock")) return ["yarn install --frozen-lockfile"];
+  if (has("bun.lockb") || has("bun.lock")) return ["bun install"];
+  if (has("package-lock.json")) return ["npm ci"];
+  if (has("package.json")) return ["npm install"];
+  return [];
+}
+
 export interface InitResult {
   created: string[];
   skipped: string[];
@@ -51,12 +62,16 @@ export function init(root: string): InitResult {
   const proofYaml = result.proof.length
     ? result.proof.map((c) => `  - ${JSON.stringify(c)}`).join("\n")
     : "  []  # e.g. - npm test";
+  const setup = detectSetup(root);
+  const setupYaml = setup.length ? `[${setup.map((c) => JSON.stringify(c)).join(", ")}]` : "[]";
 
   const files: Record<string, string> = {};
   for (const abs of walk(TEMPLATES_DIR)) {
     const rel = relative(TEMPLATES_DIR, abs).split(sep).join("/");
     let content = readFileSync(abs, "utf8");
-    if (rel === "crew.config.yaml") content = content.replace("{{proof}}", proofYaml).replace("proof:\n  []", "proof: []");
+    if (rel === "crew.config.yaml") {
+      content = content.replace("{{proof}}", proofYaml).replace("proof:\n  []", "proof: []").replace("{{eval_setup}}", setupYaml);
+    }
     files[targetPath(rel)] = content;
   }
   files["team/failures.jsonl"] = "";

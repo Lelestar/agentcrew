@@ -125,8 +125,13 @@ export const claudeCode: HarnessAdapter = {
   },
 
   headless(req) {
-    const args = ["-p", "--output-format", "json", "--no-session-persistence", "--permission-mode", "dontAsk"];
-    args.push("--tools", req.tools === "readonly" ? "Read,Grep,Glob" : "");
+    const args = ["-p", "--output-format", "json", "--no-session-persistence"];
+    if (req.tools === "edit") {
+      args.push("--permission-mode", "acceptEdits");
+      if (req.allowShell) args.push("--allowedTools", "Bash,PowerShell");
+    } else {
+      args.push("--permission-mode", "dontAsk", "--tools", req.tools === "readonly" ? "Read,Grep,Glob" : "");
+    }
     if (req.model && req.model !== "inherit") args.push("--model", req.model);
     if (req.effort) args.push("--effort", req.effort);
     return {
@@ -140,8 +145,15 @@ export const claudeCode: HarnessAdapter = {
           return { error: `unexpected output from claude: ${stdout.slice(0, 300)}` };
         }
         const text = str(out.result);
-        if (out.is_error === true) return { error: text || "claude reported an error" };
-        return text ? { text } : { error: "claude returned no result" };
+        const u = obj(out.usage);
+        const n = (v: unknown) => (typeof v === "number" ? v : 0);
+        const usage = {
+          tokens_in: n(u.input_tokens) + n(u.cache_creation_input_tokens) + n(u.cache_read_input_tokens),
+          tokens_out: n(u.output_tokens),
+          ...(typeof out.total_cost_usd === "number" ? { cost_usd: out.total_cost_usd } : {}),
+        };
+        if (out.is_error === true) return { error: text || "claude reported an error", usage };
+        return text ? { text, usage } : { error: "claude returned no result", usage };
       },
     };
   },

@@ -2,14 +2,16 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { getAdapter, resolveBinary } from "../adapters/index.js";
-import type { HeadlessRequest } from "../adapters/types.js";
+import type { HeadlessRequest, Usage } from "../adapters/types.js";
 import type { Config, Effort, HarnessId } from "./config.js";
 import { findExecutable, runCli, tailLines } from "./proc.js";
 
-/** Set for every CLI agentcrew starts: agentcrew hooks inside it skip everything but the guardrails. */
+/** Set for the reviewer and scribe CLIs agentcrew starts: agentcrew hooks inside them skip everything but the guardrails. */
 export const NESTED_ENV = "AGENTCREW_NESTED";
 
-export type HeadlessOutcome<T> = { ok: true; value: T; harness: HarnessId; model?: string } | { ok: false; error: string; harness: HarnessId; model?: string };
+export type HeadlessOutcome<T> =
+  | { ok: true; value: T; harness: HarnessId; model?: string; usage?: Usage; durationMs: number }
+  | { ok: false; error: string; harness: HarnessId; model?: string; usage?: Usage; durationMs: number };
 
 /** The model and effort a role uses on a harness (undefined model = the CLI's default). */
 export function roleModel(cfg: Config, roleName: string, harness: HarnessId): { model?: string; effort?: Effort } {
@@ -37,19 +39,22 @@ export function extractJson(text: string): unknown {
 }
 
 /**
- * Runs one prompt on a harness CLI in headless mode and validates the JSON answer.
- * Never throws: failures (CLI missing, not logged in, timeout, bad answer) come back as { ok: false }.
+ * Runs one prompt on a harness CLI in headless mode and returns its final text.
+ * Never throws: failures (CLI missing, not logged in, timeout) come back as { ok: false }.
+ * `nested` (default true) marks the CLI as started by agentcrew, so the team hooks inside it stay quiet;
+ * eval runs pass false because they measure the team with its hooks.
  */
-export async function runHeadless<T>(
+export async function runAgent(
   cfg: Config,
   harness: HarnessId,
   req: Omit<HeadlessRequest, "tmpDir">,
-  validate: (v: unknown) => T,
   timeoutMs: number,
-): Promise<HeadlessOutcome<T>> {
+  opts: { nested?: boolean } = {},
+): Promise<HeadlessOutcome<string>> {
   const adapter = getAdapter(harness);
   const bin = resolveBinary(adapter, cfg);
-  const fail = (error: string): HeadlessOutcome<T> => ({ ok: false, error, harness, model: req.model });
+  const started = Date.now();
+  const fail = (error: string, usage?: Usage): HeadlessOutcome<string> => ({ ok: false, error, harness, model: req.model, usage, durationMs: Date.now() - started });
   const exe = findExecutable(bin.command);
   if (!exe) {
     return fail(`${adapter.displayName} CLI not found ('${bin.command}' from ${bin.source}). Install it, or set binaries.${harness} in crew.config.yaml or ${adapter.cli.envVar}.`);
@@ -57,26 +62,41 @@ export async function runHeadless<T>(
   const tmpDir = mkdtempSync(join(tmpdir(), "agentcrew-"));
   try {
     const inv = adapter.headless({ ...req, tmpDir });
-    const r = await runCli(exe, inv.args, { cwd: req.cwd, input: req.prompt, timeoutMs, env: { [NESTED_ENV]: "1" } });
+    const env = opts.nested === false ? {} : { [NESTED_ENV]: "1" };
+    const r = await runCli(exe, inv.args, { cwd: req.cwd, input: req.prompt, timeoutMs, env });
     if (r.spawnError) return fail(`cannot start ${exe}: ${r.spawnError}`);
-    if (r.timedOut) return fail(`${adapter.displayName} did not answer within ${Math.round(timeoutMs / 1000)} s`);
     const final = inv.finalText(r.stdout);
+    if (r.timedOut) return fail(`${adapter.displayName} did not finish within ${Math.round(timeoutMs / 1000)} s`, final.usage);
     if (!final.text) {
       const detail = tailLines(r.stderr || r.stdout, 15);
-      return fail(`${final.error ?? "no answer"} (exit code ${r.code})${detail ? `\n${detail}` : ""}`);
+      return fail(`${final.error ?? "no answer"} (exit code ${r.code})${detail ? `\n${detail}` : ""}`, final.usage);
     }
-    let value: unknown;
-    try {
-      value = extractJson(final.text);
-    } catch (e) {
-      return fail(`${adapter.displayName} did not answer with JSON (${(e as Error).message}):\n${final.text.slice(0, 1000)}`);
-    }
-    try {
-      return { ok: true, value: validate(value), harness, model: req.model };
-    } catch (e) {
-      return fail(`${adapter.displayName} answered with unexpected JSON: ${(e as Error).message}`);
-    }
+    return { ok: true, value: final.text, harness, model: req.model, usage: final.usage, durationMs: Date.now() - started };
   } finally {
-    rmSync(tmpDir, { recursive: true, force: true });
+    rmSync(tmpDir, { recursive: true, force: true, maxRetries: 3 });
+  }
+}
+
+/** Like runAgent, for a JSON answer validated by `validate`. */
+export async function runHeadless<T>(
+  cfg: Config,
+  harness: HarnessId,
+  req: Omit<HeadlessRequest, "tmpDir">,
+  validate: (v: unknown) => T,
+  timeoutMs: number,
+): Promise<HeadlessOutcome<T>> {
+  const r = await runAgent(cfg, harness, req, timeoutMs);
+  if (!r.ok) return r;
+  const name = getAdapter(harness).displayName;
+  let value: unknown;
+  try {
+    value = extractJson(r.value);
+  } catch (e) {
+    return { ...r, ok: false, error: `${name} did not answer with JSON (${(e as Error).message}):\n${r.value.slice(0, 1000)}` };
+  }
+  try {
+    return { ...r, value: validate(value) };
+  } catch (e) {
+    return { ...r, ok: false, error: `${name} answered with unexpected JSON: ${(e as Error).message}` };
   }
 }

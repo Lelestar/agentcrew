@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { type Config, ConfigError, detectCurrentHarness, HARNESS_IDS, type HarnessId, resolveRoleHarness } from "../core/config.js";
-import { diffForReview, isGitRepo, type ReviewDiff } from "../core/git.js";
+import { diffForReview, type ReviewDiff, requireGitRepo } from "../core/git.js";
 import { roleModel, runHeadless } from "../core/headless.js";
 import { appendReview, readLessons } from "../core/memory.js";
 import { formatProofFailure, type ProofResult, runProofs } from "../core/proof.js";
@@ -117,7 +117,7 @@ export async function review(root: string, cfg: Config, opts: ReviewOptions = {}
   const env = opts.env ?? process.env;
   const roleName = cfg.review.role;
   if (!cfg.roles[roleName]?.enabled) throw new ConfigError(`review.role is '${roleName}' but crew.config.yaml has no enabled role with that name.`);
-  if (!isGitRepo(root)) throw new ConfigError("agentcrew review needs a git repository (it reviews the uncommitted changes).");
+  requireGitRepo(root, "agentcrew review (it reviews the uncommitted changes)");
 
   const diff = diffForReview(root, { base: opts.base, ignore: runtimePaths(cfg), maxBytes: cfg.review.max_diff_kb * 1024 });
   if (!diff.files.length) return { verdict: "NOTHING", source: "none", summary: `No changes to review (vs ${diff.base}).`, issues: [], proofs: [] };

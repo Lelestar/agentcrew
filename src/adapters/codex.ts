@@ -4,9 +4,9 @@ import { stringify as toToml } from "smol-toml";
 import type { Config, Effort } from "../core/config.js";
 import type { RoleIR } from "../core/roles.js";
 import type { HookEvent, ToolAction } from "../hooks/types.js";
-import { accessRules, delegatedPrompt, GENERATED_NOTE, type HookTable, hookCommand, mergeHookTable, parseJsonObject } from "../generate/common.js";
+import { accessRules, delegatedPrompt, GENERATED_NOTE, type HookTable, hookCommand, mergeHookTable, parseJsonObject, windowsHookCommand } from "../generate/common.js";
 import { exitCodeFromText, failureSignal, formatCommonHookOutput, obj, str } from "./shared.js";
-import type { HarnessAdapter, PlannedFile } from "./types.js";
+import type { HarnessAdapter, PlannedFile, Usage } from "./types.js";
 
 const EFFORT: Record<Effort, string> = { low: "low", medium: "medium", high: "high", xhigh: "xhigh", max: "xhigh" };
 
@@ -38,6 +38,7 @@ function hookTable(cfg: Config): HookTable {
   const cmd = (name: Parameters<typeof hookCommand>[1], statusMessage: string, timeout?: number) => ({
     type: "command" as const,
     command: hookCommand(cfg, name, "codex"),
+    ...((w) => (w ? { commandWindows: w } : {}))(windowsHookCommand(cfg, name, "codex")),
     ...(statusMessage ? { statusMessage: `agentcrew: ${statusMessage}` } : {}),
     ...(timeout ? { timeout } : {}),
   });
@@ -98,6 +99,29 @@ export function detectShellFailure(resp: unknown): { failed: boolean | "unknown"
   return { failed: "unknown", output, probableFailure: failureSignal(output) };
 }
 
+/** Token usage and last error from `codex exec --json` events (one JSON object per line). */
+export function codexEvents(stdout: string): { usage: Usage; error?: string } {
+  const usage: Usage = { tokens_in: 0, tokens_out: 0 };
+  let error: string | undefined;
+  for (const line of stdout.split(/\r?\n/)) {
+    if (!line.startsWith("{")) continue;
+    let e: Record<string, unknown>;
+    try {
+      e = obj(JSON.parse(line));
+    } catch {
+      continue;
+    }
+    if (e.type === "turn.completed") {
+      const u = obj(e.usage);
+      usage.tokens_in += typeof u.input_tokens === "number" ? u.input_tokens : 0;
+      usage.tokens_out += (typeof u.output_tokens === "number" ? u.output_tokens : 0) + (typeof u.reasoning_output_tokens === "number" ? u.reasoning_output_tokens : 0);
+    }
+    if (e.type === "error") error = str(e.message) ?? error;
+    if (e.type === "turn.failed") error = str(obj(e.error).message) ?? error;
+  }
+  return { usage, error };
+}
+
 export const codex: HarnessAdapter = {
   id: "codex",
   displayName: "Codex",
@@ -143,19 +167,25 @@ export const codex: HarnessAdapter = {
   },
 
   headless(req) {
-    const schemaFile = join(req.tmpDir, "schema.json");
     const lastFile = join(req.tmpDir, "last-message.txt");
-    writeFileSync(schemaFile, JSON.stringify(req.schema), "utf8");
-    // The prompt says "no tools" when req.tools is "none": Codex has no switch to remove its shell, but the sandbox is read-only.
-    const args = ["exec", "--ephemeral", "--color", "never", "--skip-git-repo-check", "-s", "read-only", "-C", req.cwd, "--output-schema", schemaFile, "-o", lastFile];
+    // "none": Codex has no switch to remove its shell; the prompt says not to use tools and the sandbox is read-only.
+    const sandbox = req.tools !== "edit" ? "read-only" : req.fullAccess ? "danger-full-access" : "workspace-write";
+    const args = ["exec", "--json", "--ephemeral", "--color", "never", "--skip-git-repo-check", "-s", sandbox, "-C", req.cwd, "-o", lastFile];
+    if (req.schema) {
+      const schemaFile = join(req.tmpDir, "schema.json");
+      writeFileSync(schemaFile, JSON.stringify(req.schema), "utf8");
+      args.push("--output-schema", schemaFile);
+    }
+    if (req.trustProjectHooks) args.push("--dangerously-bypass-hook-trust");
     if (req.model && req.model !== "inherit") args.push("-m", req.model);
     if (req.effort) args.push("-c", `model_reasoning_effort=${EFFORT[req.effort]}`);
     args.push("-");
     return {
       args,
-      finalText() {
+      finalText(stdout) {
         const text = existsSync(lastFile) ? readFileSync(lastFile, "utf8").trim() : "";
-        return text ? { text } : { error: "codex wrote no final message" };
+        const { usage, error } = codexEvents(stdout);
+        return text ? { text, usage } : { error: error ?? "codex wrote no final message", usage };
       },
     };
   },

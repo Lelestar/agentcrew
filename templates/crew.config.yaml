@@ -41,6 +41,11 @@ memory:
 loops:
   fix_rounds: 2
 
+# Golden-task exam (`agentcrew eval`). Each task runs in a throwaway git worktree outside the project.
+eval:
+  setup: {{eval_setup}}   # run in each fresh worktree before the agent starts (install dependencies)
+  timeout_min: 30
+
 guardrails:
   protected_paths: ["evals/**", "team/scoreboard.md", ".env*"]
   blocked_commands: ["git push", "npm publish"]

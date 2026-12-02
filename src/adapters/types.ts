@@ -39,10 +39,19 @@ export interface HeadlessRequest {
   prompt: string;
   model?: string;
   effort?: Effort;
-  /** JSON Schema of the final answer, OpenAI "strict" style: every property required, no extra properties. */
-  schema: Record<string, unknown>;
-  /** none = no tools at all; readonly = may read the project (Codex: read-only sandbox). Never writes. */
-  tools: "none" | "readonly";
+  /** JSON Schema of the final answer, OpenAI "strict" style: every property required, no extra properties. Omit for free text. */
+  schema?: Record<string, unknown>;
+  /**
+   * none = no tools at all; readonly = may read the project (Codex: read-only sandbox);
+   * edit = works on the project like a normal session (Claude Code: edits accepted; Codex: workspace-write sandbox).
+   */
+  tools: "none" | "readonly" | "edit";
+  /** edit only: allow shell commands without asking (Claude Code; Codex runs them in its sandbox anyway). */
+  allowShell?: boolean;
+  /** edit only, Codex: no sandbox at all (danger-full-access). */
+  fullAccess?: boolean;
+  /** Codex: load the project's hooks even though the folder is not a trusted project (eval worktrees). */
+  trustProjectHooks?: boolean;
   /** Private scratch folder for files the CLI needs (schema, last message). */
   tmpDir: string;
 }
@@ -50,5 +59,12 @@ export interface HeadlessRequest {
 export interface HeadlessInvocation {
   args: string[];
   /** The final answer once the CLI has exited, or an error message. */
-  finalText(stdout: string): { text?: string; error?: string };
+  finalText(stdout: string): { text?: string; error?: string; usage?: Usage };
+}
+
+/** What a headless run consumed. Claude Code reports a cost; Codex only tokens. */
+export interface Usage {
+  tokens_in: number;
+  tokens_out: number;
+  cost_usd?: number;
 }

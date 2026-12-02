@@ -1,15 +1,29 @@
 import { createHash } from "node:crypto";
-import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { spawnSyncSafe } from "./proc.js";
 
-function git(cwd: string, args: string[]): { ok: boolean; out: string } {
-  const r = spawnSync("git", args, { cwd, encoding: "utf8", windowsHide: true, maxBuffer: 64 * 1024 * 1024 });
-  return { ok: r.status === 0, out: r.stdout ?? "" };
+export function git(cwd: string, args: string[]): { ok: boolean; out: string; err: string; spawnError?: string } {
+  const r = spawnSyncSafe("git", args, { cwd, encoding: "utf8", windowsHide: true, maxBuffer: 64 * 1024 * 1024 });
+  return { ok: r.status === 0, out: r.stdout ?? "", err: (r.stderr ?? "").trim(), ...(r.error ? { spawnError: r.error.message } : {}) };
 }
 
 export function isGitRepo(cwd: string): boolean {
   return git(cwd, ["rev-parse", "--is-inside-work-tree"]).out.trim() === "true";
+}
+
+/**
+ * For commands that need git: throws a clear message when git cannot start at all (not installed, or a sandbox
+ * that forbids starting programs, like Codex's on Windows) or when `cwd` is not a repository.
+ */
+export function requireGitRepo(cwd: string, why: string): void {
+  const r = git(cwd, ["rev-parse", "--is-inside-work-tree"]);
+  if (r.spawnError) {
+    throw new Error(
+      `cannot start git (${r.spawnError}). If this runs inside an agent's sandbox, run it outside the sandbox: agentcrew starts git, the proof commands and the harness CLIs.`,
+    );
+  }
+  if (r.out.trim() !== "true") throw new Error(`${why} needs a git repository.`);
 }
 
 /** Changes vs HEAD, ignoring paths agentcrew itself writes during a session (state, failure ledger). */

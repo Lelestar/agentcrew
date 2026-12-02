@@ -93,6 +93,12 @@ export const ConfigSchema = z
           .string()
           .default("npx --no-install agentcrew")
           .describe("How harnesses invoke agentcrew. Use 'agentcrew' if installed globally (faster)."),
+        command_windows: z
+          .string()
+          .optional()
+          .describe(
+            "Windows variant for harnesses that run hooks in PowerShell (Codex). Default: `command` with npx/npm/pnpm/yarn/bunx replaced by their .cmd shim, which the default PowerShell execution policy allows.",
+          ),
         inject_lessons: z.object({ enabled: z.boolean().default(true), max: z.number().int().positive().default(12) }).strict().prefault({}),
         log_failures: z
           .object({
@@ -141,6 +147,26 @@ export const ConfigSchema = z
         role: z.string().default("scribe").describe("Role whose prompt and model `agentcrew close` uses."),
         timeout_s: z.number().int().positive().default(300).describe("Time limit for the scribe CLI."),
         since_days: z.number().int().positive().default(7).describe("Without an earlier close on this machine, look back this many days."),
+      })
+      .strict()
+      .prefault({}),
+    eval: z
+      .object({
+        dir: z.string().default("evals/golden").describe("Folder of the golden tasks (one markdown file each; README.md and files starting with _ are skipped)."),
+        results_dir: z.string().default("evals/results").describe("Where `agentcrew eval` writes one JSON report per run."),
+        setup: z.array(ProofCommandSchema).default([]).describe("Commands run in each fresh worktree before the agent starts, e.g. installing dependencies."),
+        timeout_min: z.number().positive().default(30).describe("Time limit for the agent on one task."),
+        allow_shell: z.boolean().default(true).describe("Let the agent run shell commands without asking (Claude Code). The worktree is a throwaway copy."),
+        trust_codex_hooks: z
+          .boolean()
+          .default(true)
+          .describe("Load the project's Codex hooks in the eval worktree, which Codex does not know as a trusted project. Without it, Codex runs without the team hooks."),
+        codex_sandbox: z
+          .enum(["workspace-write", "danger-full-access"])
+          .default("workspace-write")
+          .describe(
+            "Sandbox of a Codex team during eval. In workspace-write, its critic cannot run `agentcrew review` (no network; on Windows no child processes) and eval cannot approve an escape. danger-full-access lifts that, on the whole machine.",
+          ),
       })
       .strict()
       .prefault({}),

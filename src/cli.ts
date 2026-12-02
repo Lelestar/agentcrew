@@ -6,11 +6,13 @@ import { parseArgs } from "node:util";
 import { ADAPTERS } from "./adapters/index.js";
 import { close, formatClose } from "./commands/close.js";
 import { doctor } from "./commands/doctor.js";
+import { formatEval, formatTaskList, runEval } from "./commands/eval.js";
 import { init } from "./commands/init.js";
 import { formatStats, lessonStats, planRetire, retireLessons } from "./commands/lessons.js";
 import { formatReview, review } from "./commands/review.js";
 import { ConfigError, loadConfig } from "./core/config.js";
 import { findProjectRoot } from "./core/fsutil.js";
+import { loadGoldenTasks } from "./core/golden.js";
 import { applyChanges, computeChanges, planAll } from "./generate/sync.js";
 import { readStdin, runHook } from "./hooks/run.js";
 
@@ -30,6 +32,9 @@ Usage:
   agentcrew lessons list         Active lessons, with when a review last found them relevant
   agentcrew lessons retire [--dry-run]
                                  Retire lessons not relevant for memory.retire_after_days, enforce the cap
+  agentcrew eval [task…] [--harness <harness>] [--label <name>] [--keep] [--list]
+                                 Golden-task exam: each task runs in a throwaway worktree with the current
+                                 team, the other provider grades the checklist, a row goes to the scoreboard
   agentcrew hook <name> --harness <claude-code|codex>
                                  Hook entry point (called by the harnesses, JSON on stdin)
 
@@ -59,6 +64,9 @@ async function main(argv: string[]): Promise<number> {
       json: { type: "boolean" },
       "skip-proof": { type: "boolean" },
       "dry-run": { type: "boolean" },
+      label: { type: "string" },
+      keep: { type: "boolean" },
+      list: { type: "boolean" },
       version: { type: "boolean", short: "v" },
       help: { type: "boolean", short: "h" },
     },
@@ -145,6 +153,24 @@ async function main(argv: string[]): Promise<number> {
       else console.log(`Retired ${retireLessons(root, cfg, plan)} lesson(s). Review with 'git diff ${cfg.memory.dir}/'.`);
       return 0;
     }
+    case "eval": {
+      const root = projectRoot(cwd);
+      const cfg = loadConfig(root);
+      if (values.list) {
+        const tasks = loadGoldenTasks(root, cfg);
+        console.log(formatTaskList(tasks, cfg));
+        return tasks.some((t) => t.problems.length) ? 1 : 0;
+      }
+      const run = await runEval(root, cfg, {
+        tasks: rest,
+        harness: values.harness,
+        label: values.label,
+        keep: values.keep,
+        onProgress: (l) => console.error(l),
+      });
+      console.log(values.json ? JSON.stringify(run, null, 2) : `\n${formatEval(run, cfg)}`);
+      return run.summary.graded ? 0 : 2;
+    }
     case "hook": {
       const name = rest[0] ?? "";
       if (!values.harness) {
@@ -168,7 +194,7 @@ main(process.argv.slice(2)).then(
     process.exitCode = code;
   },
   (e: unknown) => {
-    console.error(e instanceof ConfigError ? e.message : e);
+    console.error(e instanceof Error && !process.env.AGENTCREW_DEBUG ? `agentcrew: ${e.message}` : e);
     process.exitCode = 1;
   },
 );

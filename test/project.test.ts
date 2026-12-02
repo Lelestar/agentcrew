@@ -54,6 +54,8 @@ describe("init + sync", () => {
     const codexHooks = JSON.parse(read(root, ".codex/hooks.json"));
     expect(Object.keys(codexHooks.hooks)).toEqual(["SessionStart", "PreToolUse", "PostToolUse", "Stop"]);
     expect(codexHooks.hooks.Stop[0].hooks[0].command).toBe("npx --no-install agentcrew hook stop --harness codex");
+    // Codex runs hooks in PowerShell on Windows, where npx.ps1 is blocked by the default execution policy.
+    expect(codexHooks.hooks.Stop[0].hooks[0].commandWindows).toBe("npx.cmd --no-install agentcrew hook stop --harness codex");
   });
 
   it("is idempotent and keeps user content in merged files", () => {

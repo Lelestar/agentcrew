@@ -11,13 +11,14 @@ agentcrew reads one config file plus a few markdown prompts and generates each h
 | **failure ledger** (after a failed command) | Appends the failed command and its output tail to `team/failures.jsonl`. |
 | **no "done" while red** (stop) | Re-runs your proof commands when the agent says it is finished. If they fail, the agent is sent back with the output, up to N times, then you take over. |
 
-On top of the hooks, three commands close the self-improvement loop:
+On top of the hooks, four commands close the self-improvement loop:
 
 | Command | What it does |
 |---|---|
 | `agentcrew review` | **Cross-model review.** Runs the proofs, then sends the uncommitted changes to the *other* provider (Codex reviews Claude's work, Claude reviews Codex's) for ACCEPT or REJECT, with numbered fixes and a LESSON. |
 | `agentcrew close` | **Scribe pass.** Turns recent failed commands and reviewer lessons into a few short rules in `team/lessons.md`. |
 | `agentcrew lessons retire` | Retires lessons no review found relevant for 30 days, and keeps the active list under its cap. |
+| `agentcrew eval` | **Exam.** Runs your golden tasks with the current team in throwaway worktrees. The other provider grades each checklist, and the result goes to `team/scoreboard.md`. |
 
 ## Credits
 
@@ -39,6 +40,7 @@ npx agentcrew sync          # writes .claude/, .codex/, .agents/skills, AGENTS.m
 npx agentcrew doctor        # checks the environment and the generated files
 npx agentcrew review        # cross-model review of your uncommitted changes
 npx agentcrew close         # turn the session's mistakes into lessons
+npx agentcrew eval         # score the team on evals/golden/ (once you have written some tasks)
 ```
 
 Commit everything except `.crew/.state/` and `.claude/worktrees/` (added to `.gitignore` by `init`).
@@ -107,18 +109,59 @@ You rarely call it by hand. When the critic should run on the other provider, `s
 
 The CLIs that `review` and `close` start run with `AGENTCREW_NESTED=1`. Inside them, the agentcrew hooks only apply the guardrails: no lesson injection, and no proof re-run on stop.
 
+## Golden-task exam
+
+A golden task is a real past task of your project, with a checklist the grader can verify:
+- one markdown file in `evals/golden/`;
+- sections `## Task` and `## Checklist`, plus optionally `## Context` and `## Out of scope`;
+- optional front matter `base: <commit>` to start from the code as it was before the change.
+
+The format is in `evals/golden/README.md`, and the `write-golden-task` skill drafts one. `agentcrew eval --list` checks the files.
+
+```sh
+agentcrew eval                          # every task, team on lead_harness
+agentcrew eval add-json-flag --keep     # one task, keep its worktree to look at
+agentcrew eval --harness codex --label codex-team
+```
+
+For each task, `eval`:
+1. Creates a git worktree outside the project at the task's `base`. It copies the *current* team into it (config, `.crew/`, active lessons; committed or not) and runs `sync`. It removes the golden tasks, so the agent never sees a checklist.
+2. Runs `eval.setup` (dependency install, guessed by `init`) and commits, so the agent's work is exactly the diff from there.
+3. Runs the lead headless on the task, with its hooks, edits allowed and shell commands allowed (`eval.allow_shell`).
+4. Records the diff, runs the proofs and counts the team's own reviews.
+5. Asks the grader (the other provider by default) to pass or fail each checklist item with evidence. The score is the share of items passed, out of 10. If the agent changed nothing, the score is 0 and no grader is called.
+6. Removes the worktree, plus any worktree the agent's subagents left in your checkout.
+
+Each run writes `evals/results/<run>.json` and adds a row to `team/scoreboard.md`. A row holds:
+- the score;
+- the REJECTs before the first ACCEPT;
+- the cost per task: dollars from Claude Code, tokens from both;
+- the lessons added and retired over the past 7 days.
+
+The "human corrections" column is not measured yet.
+
+An eval runs real sessions on your subscriptions: a small task costs one to five minutes and roughly 0.5 to 1.5 M tokens.
+
 ## Configuration knobs worth knowing
 
 - `hooks.command`: how harnesses call agentcrew. The default is `npx --no-install agentcrew`. Use `agentcrew` with a global install to save the npx start-up time on every hook.
+- `hooks.command_windows`: what Codex runs on Windows, where it starts hooks in PowerShell. By default `npx` becomes `npx.cmd`, because the default execution policy blocks `npx.ps1`.
 - `hooks.verify_before_stop`: `max_attempts`, `timeout_s`, `only_when_dirty` (skip when the git tree is clean). Proofs are not re-run when nothing changed since the last green run.
 - `guardrails.blocked_commands`: plain text is a substring match; `/regex/flags` is a regex.
 - `review`: `role` (default `critic`: its prompt, model and `harness` are used), `run_proofs`, `timeout_s`, `max_diff_kb`.
 - `close`: `role` (default `scribe`), `timeout_s`, `since_days`.
+- `eval`: `setup`, `timeout_min`, `allow_shell`, `trust_codex_hooks`, `codex_sandbox`, `dir`, `results_dir`.
 
-## Limits (v0.2)
+## Limits (v0.3)
 
 - **Guardrails are best effort.** They check edit tools and shell command text; a shell command that writes a protected file indirectly is not caught.
 - **Codex exit codes.** Codex gives hooks the shell output only, with no exit code. On Codex, the failure ledger therefore recognises failures from output patterns (`npm error`, `error TS…`, `Traceback`, `FAIL`…), and each entry records how it was detected. Turn this off with `hooks.log_failures.heuristic: false`. Claude Code has a dedicated failure event with the exit code.
+- **Codex's sandbox and agentcrew commands.** Hooks are fine: Codex starts them outside its sandbox. Commands an agent runs inside the sandbox are not.
+  - On Windows, a program started there cannot start other programs.
+  - On every OS, the sandbox has no network.
+  - So a Codex agent must run `agentcrew review` or `close` outside the sandbox. The generated critic says so, and Codex asks you to approve it.
+  - `codex exec` cannot ask for approval. In `eval`, a Codex team's critic therefore fails unless `eval.codex_sandbox: danger-full-access`, which lifts the sandbox on the whole machine.
+  - Claude Code's shell has no sandbox unless you enable one.
 - **Desktop apps and IDE extensions.** The generated files belong to the project, so any front-end built on the same engine should pick them up (Claude desktop / IDE extensions for Claude Code, the Codex app / IDE extension for Codex). This is only tested with the CLIs so far. These apps run `hooks.command` from their own environment: on macOS, apps launched from the Dock do not see your shell `PATH` (nvm, volta…). If hooks do not fire there, use an absolute command, for example `hooks.command: /usr/local/bin/node /path/to/node_modules/agentcrew/dist/cli.js`.
 - **Finding the CLIs.** `claude` and `codex` are looked up on `PATH`. Override with `binaries.<harness>` in the config (whole team) or `AGENTCREW_CLAUDE_BIN` / `AGENTCREW_CODEX_BIN` (one machine). agentcrew never guesses install paths. `doctor`, `review` and `close` use the CLIs; the hooks are run by the harness itself.
 - **Read-only roles on Codex.** Codex custom agents cannot set their own sandbox, so read-only roles rely on their instructions plus the guardrail hook.
@@ -129,8 +172,8 @@ The CLIs that `review` and `close` start run with `AGENTCREW_NESTED=1`. Inside t
 ## Roadmap
 
 - **0.1**: config, `init`, `sync`, `doctor`, the four hooks.
-- **0.2** (this): `agentcrew review` (cross-model critic through `claude -p` / `codex exec`), `close` (scribe pass), `lessons list|retire`.
-- **0.3**: golden tasks, grader, scoreboard (`agentcrew eval`).
+- **0.2**: `agentcrew review` (cross-model critic through `claude -p` / `codex exec`), `close` (scribe pass), `lessons list|retire`.
+- **0.3** (this): golden tasks, grader, scoreboard (`agentcrew eval`).
 - **0.4**: headless graph runner (`agentcrew run`) with worktrees and budgets.
 - **0.5**: weekly tuning loop (`agentcrew propose` + A/B).
 
@@ -141,6 +184,9 @@ The CLIs that `review` and `close` start run with `AGENTCREW_NESTED=1`. Inside t
 - `agentcrew review` on Windows, on an untested `average()` that divided by `length - 1` while `npm test` passed. Codex and Claude (Opus) both rejected it with the right fix and a LESSON.
 - A Claude Code session (Sonnet) asked its `critic` subagent for a review. The subagent ran `agentcrew review --via codex` and Claude fixed the code after each REJECT. It stopped after the 2 allowed fix rounds and handed back to the human.
 - `agentcrew close` with Claude (Haiku) as the scribe merged five reviewer lessons into three rules.
+- `agentcrew eval` on a golden task ("add clamp", 5 checklist items):
+  - Claude team (Opus lead), graded by Codex: 10/10 in 99 s for $0.49, with one cross-model review (ACCEPT).
+  - Codex team, graded by Claude: 8/10 in three runs. Each time, Codex claimed tests it had not written; the grader caught it against the diff.
 
 ## Development
 
@@ -153,10 +199,10 @@ npm test           # vitest (unit + end-to-end on temp git repos)
 Requires Node 22 or later. CI runs Node 24 on Ubuntu, Windows and macOS, plus Node 22 on Ubuntu.
 
 Layout:
-- `src/core`: config schema, proof runner, team memory, git and glob helpers, headless CLI runner.
+- `src/core`: config schema, proof runner, team memory, git and glob helpers, headless CLI runner, golden tasks, eval worktrees.
 - `src/hooks`: hook logic shared by every harness.
 - `src/adapters/<harness>.ts`: native file generation, translation of hook stdin/stdout, and how to run one prompt headless. A new harness means one new adapter.
-- `src/commands`: one file per command (`review`, `close`, `lessons`…).
+- `src/commands`: one file per command (`review`, `close`, `lessons`, `eval`…).
 - `src/generate`: `AGENTS.md`, merges of files the user also edits, the sync manifest.
 - `templates/`: what `init` scaffolds (`crew/` becomes `.crew/`).
 

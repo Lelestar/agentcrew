@@ -1,4 +1,4 @@
-import { type ChildProcess, spawn, spawnSync } from "node:child_process";
+import { type ChildProcess, type SpawnSyncOptionsWithStringEncoding, type SpawnSyncReturns, spawn, spawnSync } from "node:child_process";
 import { statSync } from "node:fs";
 import { delimiter, extname, join } from "node:path";
 
@@ -110,55 +110,73 @@ export interface CliResult {
   spawnError?: string;
 }
 
-/** Quoting for cmd.exe, used only for .cmd/.bat shims (npm-installed CLIs). */
+/** Quoting for cmd.exe: Windows .cmd/.bat shims, and the sandbox fallback below. */
 function cmdQuote(a: string): string {
-  if (/^[\w./:=@+,\-]+$/.test(a)) return a;
+  if (/^[\w./:=@+,\\-]+$/.test(a)) return a;
   if (/["%^&|<>!]/.test(a)) throw new Error(`argument not safe to pass through cmd.exe: ${a}`);
   return `"${a}"`;
 }
 
+const cmdLine = (exe: string, args: readonly string[]) => [exe, ...args].map(cmdQuote).join(" ");
+
+/**
+ * Some Windows sandboxes (Codex's, for commands and hooks) refuse to let a process start another executable
+ * directly (EPERM) but allow it through cmd.exe. Only that case falls back to the shell.
+ */
+const blockedOnWindows = (err: unknown) => process.platform === "win32" && ["EPERM", "EACCES"].includes((err as NodeJS.ErrnoException | undefined)?.code ?? "");
+
+/** spawnSync without a shell, retried through cmd.exe when a Windows sandbox blocks the direct start. */
+export function spawnSyncSafe(command: string, args: readonly string[], opts: SpawnSyncOptionsWithStringEncoding): SpawnSyncReturns<string> {
+  const r = spawnSync(command, args, opts);
+  return blockedOnWindows(r.error) ? spawnSync(cmdLine(command, args), { ...opts, shell: true }) : r;
+}
+
 /**
  * Runs a CLI with an argument array and text on stdin, without a shell where possible
- * (a Windows .cmd/.bat shim needs cmd.exe: arguments are then quoted and checked).
+ * (a Windows .cmd/.bat shim, or a sandbox that blocks direct starts, needs cmd.exe: arguments are then quoted and checked).
  */
 export function runCli(
   executable: string,
   args: readonly string[],
   opts: { cwd: string; input: string; timeoutMs: number; env?: NodeJS.ProcessEnv },
 ): Promise<CliResult> {
-  return new Promise((resolve) => {
-    const viaCmd = process.platform === "win32" && /\.(cmd|bat)$/i.test(executable);
-    let child: ChildProcess;
-    try {
-      const common = { cwd: opts.cwd, env: { ...process.env, ...opts.env }, windowsHide: true, detached: process.platform !== "win32" };
-      child = viaCmd ? spawn([executable, ...args].map(cmdQuote).join(" "), { ...common, shell: true }) : spawn(executable, [...args], common);
-    } catch (e) {
-      resolve({ code: null, stdout: "", stderr: "", timedOut: false, spawnError: (e as Error).message });
-      return;
-    }
-    let stdout = "";
-    let stderr = "";
-    let timedOut = false;
-    child.stdout?.on("data", (d: Buffer) => (stdout += d.toString("utf8")));
-    child.stderr?.on("data", (d: Buffer) => {
-      stderr += d.toString("utf8");
-      if (stderr.length > 1_000_000) stderr = stderr.slice(-500_000);
+  const start = (viaCmd: boolean): Promise<CliResult & { blocked?: boolean }> =>
+    new Promise((resolve) => {
+      let child: ChildProcess;
+      try {
+        const common = { cwd: opts.cwd, env: { ...process.env, ...opts.env }, windowsHide: true, detached: process.platform !== "win32" };
+        child = viaCmd ? spawn(cmdLine(executable, args), { ...common, shell: true }) : spawn(executable, [...args], common);
+      } catch (e) {
+        resolve({ code: null, stdout: "", stderr: "", timedOut: false, spawnError: (e as Error).message, blocked: blockedOnWindows(e) });
+        return;
+      }
+      let stdout = "";
+      let stderr = "";
+      let timedOut = false;
+      child.stdout?.on("data", (d: Buffer) => (stdout += d.toString("utf8")));
+      child.stderr?.on("data", (d: Buffer) => {
+        stderr += d.toString("utf8");
+        if (stderr.length > 1_000_000) stderr = stderr.slice(-500_000);
+      });
+      const timer = setTimeout(() => {
+        timedOut = true;
+        if (child.pid) killTree(child.pid);
+      }, opts.timeoutMs);
+      child.on("error", (err) => {
+        clearTimeout(timer);
+        resolve({ code: null, stdout, stderr, timedOut, spawnError: err.message, blocked: blockedOnWindows(err) });
+      });
+      child.on("close", (code) => {
+        clearTimeout(timer);
+        resolve({ code, stdout, stderr, timedOut });
+      });
+      child.stdin?.on("error", () => {
+        /* the CLI may exit before reading all of stdin */
+      });
+      child.stdin?.end(opts.input, "utf8");
     });
-    const timer = setTimeout(() => {
-      timedOut = true;
-      if (child.pid) killTree(child.pid);
-    }, opts.timeoutMs);
-    child.on("error", (err) => {
-      clearTimeout(timer);
-      resolve({ code: null, stdout, stderr, timedOut, spawnError: err.message });
-    });
-    child.on("close", (code) => {
-      clearTimeout(timer);
-      resolve({ code, stdout, stderr, timedOut });
-    });
-    child.stdin?.on("error", () => {
-      /* the CLI may exit before reading all of stdin */
-    });
-    child.stdin?.end(opts.input, "utf8");
-  });
+
+  const viaCmd = process.platform === "win32" && /\.(cmd|bat)$/i.test(executable);
+  return start(viaCmd).then(({ blocked, ...r }) => (blocked && !viaCmd ? start(true).then(({ blocked: _, ...again }) => again) : r));
 }
+

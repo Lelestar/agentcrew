@@ -39,6 +39,15 @@ export function hookCommand(cfg: Config, hook: HookName, harness: HarnessId): st
   return `${cfg.hooks.command} hook ${hook} --harness ${harness}`;
 }
 
+/**
+ * The same command for a harness that runs hooks in PowerShell on Windows. There, `npx` resolves to npx.ps1,
+ * which the default execution policy refuses to run; the npx.cmd shim runs fine. Undefined when no change is needed.
+ */
+export function windowsHookCommand(cfg: Config, hook: HookName, harness: HarnessId): string | undefined {
+  const base = cfg.hooks.command_windows ?? cfg.hooks.command.replace(/^(npx|npm|pnpm|yarn|bunx)(?=\s|$)/, "$1.cmd");
+  return base === cfg.hooks.command ? undefined : `${base} hook ${hook} --harness ${harness}`;
+}
+
 const isOurs = (h: unknown): boolean => {
   if (!h || typeof h !== "object") return false;
   const { command, statusMessage } = h as HookHandler;
@@ -109,9 +118,10 @@ export function delegatedPrompt(role: RoleIR, cfg: Config, harness: HarnessId): 
     `You are the ${role.name}. The review runs on ${other}, a different provider from the one that wrote the code, through agentcrew.`,
     "",
     `1. From the project root, run \`${cfg.hooks.command} review --via ${target}\`. It runs the proof commands, sends the uncommitted changes to ${other} and prints ACCEPT or REJECT. It can take several minutes: allow up to ${minutes} minutes (run it in the background if your shell tool has a shorter limit).`,
+    `   It starts other programs (git, the proof commands, the ${other} CLI) and needs network access: if your shell runs in a sandbox, run this command outside it (request escalated permissions).`,
     "2. Report its output verbatim: the verdict, the numbered fixes with `file:line`, and the LESSON line if any. The review is already recorded in the team memory.",
     "3. Do not review the code yourself and do not modify any file.",
-    `4. If the command prints ERROR (${other} CLI missing, not logged in, timeout), report that the review could not run. Never invent a verdict.`,
+    `4. If the command prints ERROR (${other} CLI missing, not logged in, timeout, blocked by a sandbox), report that the review could not run. Never invent a verdict.`,
   ].join("\n");
 }
 

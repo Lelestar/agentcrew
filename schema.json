@@ -245,6 +245,10 @@
           "description": "How harnesses invoke agentcrew. Use 'agentcrew' if installed globally (faster).",
           "type": "string"
         },
+        "command_windows": {
+          "description": "Windows variant for harnesses that run hooks in PowerShell (Codex). Default: `command` with npx/npm/pnpm/yarn/bunx replaced by their .cmd shim, which the default PowerShell execution policy allows.",
+          "type": "string"
+        },
         "inject_lessons": {
           "default": {},
           "type": "object",
@@ -408,6 +412,87 @@
           "type": "integer",
           "exclusiveMinimum": 0,
           "maximum": 9007199254740991
+        }
+      },
+      "additionalProperties": false
+    },
+    "eval": {
+      "default": {},
+      "type": "object",
+      "properties": {
+        "dir": {
+          "default": "evals/golden",
+          "description": "Folder of the golden tasks (one markdown file each; README.md and files starting with _ are skipped).",
+          "type": "string"
+        },
+        "results_dir": {
+          "default": "evals/results",
+          "description": "Where `agentcrew eval` writes one JSON report per run.",
+          "type": "string"
+        },
+        "setup": {
+          "default": [],
+          "description": "Commands run in each fresh worktree before the agent starts, e.g. installing dependencies.",
+          "type": "array",
+          "items": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "run": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Default command (all OSes)."
+                  },
+                  "windows": {
+                    "type": "string"
+                  },
+                  "macos": {
+                    "type": "string"
+                  },
+                  "linux": {
+                    "type": "string"
+                  },
+                  "name": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "run"
+                ],
+                "additionalProperties": false
+              }
+            ]
+          }
+        },
+        "timeout_min": {
+          "default": 30,
+          "description": "Time limit for the agent on one task.",
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "allow_shell": {
+          "default": true,
+          "description": "Let the agent run shell commands without asking (Claude Code). The worktree is a throwaway copy.",
+          "type": "boolean"
+        },
+        "trust_codex_hooks": {
+          "default": true,
+          "description": "Load the project's Codex hooks in the eval worktree, which Codex does not know as a trusted project. Without it, Codex runs without the team hooks.",
+          "type": "boolean"
+        },
+        "codex_sandbox": {
+          "default": "workspace-write",
+          "description": "Sandbox of a Codex team during eval. In workspace-write, its critic cannot run `agentcrew review` (no network; on Windows no child processes) and eval cannot approve an escape. danger-full-access lifts that, on the whole machine.",
+          "type": "string",
+          "enum": [
+            "workspace-write",
+            "danger-full-access"
+          ]
         }
       },
       "additionalProperties": false

@@ -1,6 +1,5 @@
-import { chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { parse as parseToml } from "smol-toml";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { close } from "../src/commands/close.js";
@@ -10,38 +9,12 @@ import { loadConfig, parseConfig } from "../src/core/config.js";
 import { extractJson } from "../src/core/headless.js";
 import { editLessons, parseLessons, readJsonl, type ReviewEntry } from "../src/core/memory.js";
 import { runHook } from "../src/hooks/run.js";
-import { makeProject, sync, tempDir } from "./helpers.js";
+import { answer, cleanHarnessEnv, fakeClis, makeProject, sync, tempDir } from "./helpers.js";
 
 const read = (root: string, p: string) => readFileSync(join(root, p), "utf8");
-const win = process.platform === "win32";
 const NO_HARNESS_ENV = {}; // as if run from a plain terminal
 
-/** Fake `claude` and `codex` executables (a .cmd shim on Windows, like npm installs) that answer with $FAKE_ANSWER. */
-function fakeClis(): { log: string; calls: () => string[]; call: (k: string) => { args: string[]; nested: string | null }; prompt: (k: string) => string } {
-  const dir = tempDir();
-  const log = tempDir();
-  const script = fileURLToPath(new URL("./fake-cli.mjs", import.meta.url));
-  for (const name of ["claude", "codex"]) {
-    const bin = join(dir, win ? `${name}.cmd` : name);
-    writeFileSync(bin, win ? `@node "${script}" %*\r\n` : `#!/bin/sh\nexec node "${script}" "$@"\n`);
-    if (!win) chmodSync(bin, 0o755);
-    vi.stubEnv(name === "claude" ? "AGENTCREW_CLAUDE_BIN" : "AGENTCREW_CODEX_BIN", bin);
-  }
-  vi.stubEnv("FAKE_LOG_DIR", log);
-  return {
-    log,
-    calls: () => (existsSync(join(log, "calls.txt")) ? read(log, "calls.txt").trim().split("\n").filter(Boolean) : []),
-    call: (k) => JSON.parse(read(log, `${k}-call.json`)) as { args: string[]; nested: string | null },
-    prompt: (k) => read(log, `${k}-prompt.txt`),
-  };
-}
-
-const answer = (a: object) => vi.stubEnv("FAKE_ANSWER", JSON.stringify(a));
-
-beforeEach(() => {
-  // Tests may run inside Claude Code or Codex: never let the real session leak into the reviewer choice or hooks.
-  for (const k of ["CLAUDECODE", "CODEX_THREAD_ID", "CODEX_SESSION_ID", "AGENTCREW_NESTED", "FAKE_EXIT"]) vi.stubEnv(k, undefined);
-});
+beforeEach(cleanHarnessEnv);
 afterEach(() => vi.unstubAllEnvs());
 
 describe("lessons.md editing", () => {
@@ -75,7 +48,7 @@ describe("extractJson", () => {
   ])("%s", (text, expected) => expect(extractJson(text)).toEqual(expected));
 });
 
-describe("agentcrew review", () => {
+describe("agentcrew review", { timeout: 60_000 }, () => {
   it("has nothing to review on a clean tree", async () => {
     const root = makeProject();
     const r = await review(root, loadConfig(root), { env: NO_HARNESS_ENV });
@@ -182,7 +155,7 @@ describe("hooks inside a CLI started by agentcrew", () => {
   });
 });
 
-describe("agentcrew close", () => {
+describe("agentcrew close", { timeout: 60_000 }, () => {
   it("does nothing without new failures or reviewer lessons", async () => {
     const root = makeProject();
     const cli = fakeClis();

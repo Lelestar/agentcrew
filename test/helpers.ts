@@ -1,11 +1,52 @@
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach } from "vitest";
+import { fileURLToPath } from "node:url";
+import { afterEach, vi } from "vitest";
 import { init } from "../src/commands/init.js";
 import { loadConfig } from "../src/core/config.js";
 import { applyChanges, computeChanges, planAll } from "../src/generate/sync.js";
+
+export interface FakeCall {
+  args: string[];
+  nested: string | null;
+  cwd: string;
+  seen: { evals: boolean; lessons: string | null };
+}
+
+/**
+ * Fake `claude` and `codex` executables (a .cmd shim on Windows, like npm installs), see fake-cli.mjs.
+ * Calls are keyed "claude" / "codex", or "claude-edit" / "codex-edit" for sessions allowed to edit files.
+ */
+export function fakeClis() {
+  const dir = tempDir();
+  const log = tempDir();
+  const win = process.platform === "win32";
+  const script = fileURLToPath(new URL("./fake-cli.mjs", import.meta.url));
+  for (const name of ["claude", "codex"]) {
+    const bin = join(dir, win ? `${name}.cmd` : name);
+    writeFileSync(bin, win ? `@node "${script}" %*\r\n` : `#!/bin/sh\nexec node "${script}" "$@"\n`);
+    if (!win) chmodSync(bin, 0o755);
+    vi.stubEnv(name === "claude" ? "AGENTCREW_CLAUDE_BIN" : "AGENTCREW_CODEX_BIN", bin);
+  }
+  vi.stubEnv("FAKE_LOG_DIR", log);
+  const read = (f: string) => readFileSync(join(log, f), "utf8");
+  return {
+    log,
+    calls: (): string[] => (existsSync(join(log, "calls.txt")) ? read("calls.txt").trim().split("\n").filter(Boolean) : []),
+    call: (k: string) => JSON.parse(read(`${k}-call.json`)) as FakeCall,
+    prompt: (k: string) => read(`${k}-prompt.txt`),
+  };
+}
+
+/** The JSON the fake reviewer / scribe / grader answers with. */
+export const answer = (a: object) => vi.stubEnv("FAKE_ANSWER", JSON.stringify(a));
+
+/** Tests may run inside Claude Code or Codex: never let the real session leak into harness detection or hooks. */
+export function cleanHarnessEnv(): void {
+  for (const k of ["CLAUDECODE", "CODEX_THREAD_ID", "CODEX_SESSION_ID", "AGENTCREW_NESTED", "FAKE_EXIT", "FAKE_AGENT_WRITE", "FAKE_ANSWER_EDIT", "FAKE_AGENT_WORKTREE"]) vi.stubEnv(k, undefined);
+}
 
 const dirs: string[] = [];
 afterEach(() => {
