@@ -2,6 +2,7 @@ import { getAdapter } from "../adapters/index.js";
 import type { HookOutput } from "../adapters/types.js";
 import { loadConfig } from "../core/config.js";
 import { findProjectRoot } from "../core/fsutil.js";
+import { NESTED_ENV } from "../core/headless.js";
 import { onPostTool, onPreTool, onSessionStart, onStop } from "./handlers.js";
 import { HOOK_NAMES, type HookName, type HookResult } from "./types.js";
 
@@ -22,6 +23,9 @@ export async function runHook(name: string, harnessId: string, stdin: string, en
       const parsed: unknown = JSON.parse(stdin);
       if (parsed && typeof parsed === "object") input = parsed as Record<string, unknown>;
     }
+    // Inside a CLI started by agentcrew (review, close) only the guardrails apply: the lessons are already in its
+    // prompt, and its Stop must not re-run the proofs of the session that started it.
+    if (process.env[NESTED_ENV] && hook !== "pre-tool") return adapter.formatHook(hook, {});
     const event = adapter.parseHook(hook, input, env.cwd);
     const root = findProjectRoot(event.cwd) ?? (env.projectDir ? findProjectRoot(env.projectDir) : undefined);
     if (!root) return adapter.formatHook(hook, {}); // not an agentcrew project: do nothing

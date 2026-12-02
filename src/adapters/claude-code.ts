@@ -2,7 +2,7 @@ import { stringify as toYaml } from "yaml";
 import type { Config } from "../core/config.js";
 import type { RoleIR } from "../core/roles.js";
 import type { HookEvent, ToolAction } from "../hooks/types.js";
-import { accessRules, GENERATED_NOTE, type HookTable, hookCommand, mergeHookTable, parseJsonObject, upsertManagedBlock } from "../generate/common.js";
+import { accessRules, delegatedPrompt, GENERATED_NOTE, type HookTable, hookCommand, mergeHookTable, parseJsonObject, upsertManagedBlock } from "../generate/common.js";
 import { exitCodeFromText, formatCommonHookOutput, obj, str } from "./shared.js";
 import type { HarnessAdapter, PlannedFile } from "./types.js";
 
@@ -30,7 +30,7 @@ function agentFile(role: RoleIR, cfg: Config): string {
     "---",
     `<!-- ${GENERATED_NOTE} -->`,
     "",
-    role.prompt,
+    delegatedPrompt(role, cfg, "claude-code") ?? role.prompt,
     ...(rules.length ? ["", "## Constraints", ...rules.map((r) => `- ${r}`)] : []),
     "",
   ].join("\n");
@@ -122,6 +122,28 @@ export const claudeCode: HarnessAdapter = {
 
   formatHook(hook, result) {
     return formatCommonHookOutput(hook, result, "");
+  },
+
+  headless(req) {
+    const args = ["-p", "--output-format", "json", "--no-session-persistence", "--permission-mode", "dontAsk"];
+    args.push("--tools", req.tools === "readonly" ? "Read,Grep,Glob" : "");
+    if (req.model && req.model !== "inherit") args.push("--model", req.model);
+    if (req.effort) args.push("--effort", req.effort);
+    return {
+      args,
+      finalText(stdout) {
+        // --output-format json prints one object: { type: "result", is_error, result, ... }
+        let out: Record<string, unknown>;
+        try {
+          out = obj(JSON.parse(stdout.trim().split("\n").pop() ?? ""));
+        } catch {
+          return { error: `unexpected output from claude: ${stdout.slice(0, 300)}` };
+        }
+        const text = str(out.result);
+        if (out.is_error === true) return { error: text || "claude reported an error" };
+        return text ? { text } : { error: "claude returned no result" };
+      },
+    };
   },
 
   notes() {

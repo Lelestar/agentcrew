@@ -1,8 +1,10 @@
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { stringify as toToml } from "smol-toml";
 import type { Config, Effort } from "../core/config.js";
 import type { RoleIR } from "../core/roles.js";
 import type { HookEvent, ToolAction } from "../hooks/types.js";
-import { accessRules, GENERATED_NOTE, type HookTable, hookCommand, mergeHookTable, parseJsonObject } from "../generate/common.js";
+import { accessRules, delegatedPrompt, GENERATED_NOTE, type HookTable, hookCommand, mergeHookTable, parseJsonObject } from "../generate/common.js";
 import { exitCodeFromText, failureSignal, formatCommonHookOutput, obj, str } from "./shared.js";
 import type { HarnessAdapter, PlannedFile } from "./types.js";
 
@@ -15,7 +17,7 @@ function tomlString(s: string): string {
 }
 
 function agentToml(role: RoleIR, cfg: Config): string {
-  const instructions: string[] = [role.prompt];
+  const instructions: string[] = [delegatedPrompt(role, cfg, "codex") ?? role.prompt];
   const rules = accessRules(role, cfg);
   if (role.config.isolation === "worktree") rules.push("Only touch the files your brief assigns to you; other workers may be editing the rest.");
   if (rules.length) instructions.push("", "## Constraints", ...rules.map((r) => `- ${r}`));
@@ -138,6 +140,24 @@ export const codex: HarnessAdapter = {
   formatHook(hook, result) {
     // Codex requires JSON on stdout for some events (e.g. Stop); an empty object means "no decision".
     return formatCommonHookOutput(hook, result, "{}");
+  },
+
+  headless(req) {
+    const schemaFile = join(req.tmpDir, "schema.json");
+    const lastFile = join(req.tmpDir, "last-message.txt");
+    writeFileSync(schemaFile, JSON.stringify(req.schema), "utf8");
+    // The prompt says "no tools" when req.tools is "none": Codex has no switch to remove its shell, but the sandbox is read-only.
+    const args = ["exec", "--ephemeral", "--color", "never", "--skip-git-repo-check", "-s", "read-only", "-C", req.cwd, "--output-schema", schemaFile, "-o", lastFile];
+    if (req.model && req.model !== "inherit") args.push("-m", req.model);
+    if (req.effort) args.push("-c", `model_reasoning_effort=${EFFORT[req.effort]}`);
+    args.push("-");
+    return {
+      args,
+      finalText() {
+        const text = existsSync(lastFile) ? readFileSync(lastFile, "utf8").trim() : "";
+        return text ? { text } : { error: "codex wrote no final message" };
+      },
+    };
   },
 
   notes(cfg) {

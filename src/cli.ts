@@ -3,8 +3,12 @@ import { readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
+import { ADAPTERS } from "./adapters/index.js";
+import { close, formatClose } from "./commands/close.js";
 import { doctor } from "./commands/doctor.js";
 import { init } from "./commands/init.js";
+import { formatStats, lessonStats, planRetire, retireLessons } from "./commands/lessons.js";
+import { formatReview, review } from "./commands/review.js";
 import { ConfigError, loadConfig } from "./core/config.js";
 import { findProjectRoot } from "./core/fsutil.js";
 import { applyChanges, computeChanges, planAll } from "./generate/sync.js";
@@ -18,6 +22,14 @@ Usage:
   agentcrew init                 Scaffold crew.config.yaml, .crew/, team/ and evals/ (never overwrites)
   agentcrew sync [--check]       Generate native files for each harness (--check: exit 1 if out of date)
   agentcrew doctor               Check the environment and the generated files
+  agentcrew review [--via <harness>] [--base <ref>] [--skip-proof] [--json]
+                                 Cross-model review of the uncommitted changes: runs the proofs, then asks
+                                 the other provider for ACCEPT or REJECT (exit 0 / 1; 2 = could not review)
+  agentcrew close [--since <date>] [--dry-run] [--via <harness>]
+                                 Scribe pass: turns recent failures and reviewer lessons into team lessons
+  agentcrew lessons list         Active lessons, with when a review last found them relevant
+  agentcrew lessons retire [--dry-run]
+                                 Retire lessons not relevant for memory.retire_after_days, enforce the cap
   agentcrew hook <name> --harness <claude-code|codex>
                                  Hook entry point (called by the harnesses, JSON on stdin)
 
@@ -41,6 +53,12 @@ async function main(argv: string[]): Promise<number> {
       cwd: { type: "string", short: "C" },
       check: { type: "boolean" },
       harness: { type: "string" },
+      via: { type: "string" },
+      base: { type: "string" },
+      since: { type: "string" },
+      json: { type: "boolean" },
+      "skip-proof": { type: "boolean" },
+      "dry-run": { type: "boolean" },
       version: { type: "boolean", short: "v" },
       help: { type: "boolean", short: "h" },
     },
@@ -91,6 +109,41 @@ async function main(argv: string[]): Promise<number> {
       const icon = { ok: "✔", warn: "!", fail: "✘" } as const;
       for (const c of checks) console.log(`${icon[c.status]} ${c.label}${c.detail ? `\n    ${c.detail}` : ""}`);
       return checks.some((c) => c.status === "fail") ? 1 : 0;
+    }
+    case "review": {
+      const root = projectRoot(cwd);
+      const cfg = loadConfig(root);
+      const r = await review(root, cfg, { via: values.via, base: values.base, skipProof: values["skip-proof"] });
+      console.log(values.json ? JSON.stringify(r, null, 2) : formatReview(r, cfg, (h) => ADAPTERS[h].displayName));
+      return { ACCEPT: 0, NOTHING: 0, REJECT: 1, ERROR: 2 }[r.verdict];
+    }
+    case "close": {
+      const root = projectRoot(cwd);
+      const cfg = loadConfig(root);
+      const r = await close(root, cfg, { since: values.since, dryRun: values["dry-run"], via: values.via });
+      console.log(values.json ? JSON.stringify(r, null, 2) : formatClose(r, cfg));
+      return r.status === "error" ? 2 : 0;
+    }
+    case "lessons": {
+      const root = projectRoot(cwd);
+      const cfg = loadConfig(root);
+      const stats = lessonStats(root, cfg);
+      if (rest[0] === "list" || !rest[0]) {
+        console.log(formatStats(stats));
+        return 0;
+      }
+      if (rest[0] !== "retire") {
+        console.error(`Unknown 'lessons' subcommand '${rest[0]}' (expected list or retire).`);
+        return 1;
+      }
+      const plan = planRetire(stats, cfg);
+      for (const l of plan.stale) console.log(`  - ${l.text}  (last seen ${l.lastSeen})`);
+      for (const l of plan.overCap) console.log(`  - ${l.text}  (over the cap of ${cfg.memory.max_active_lessons})`);
+      const n = plan.stale.length + plan.overCap.length;
+      if (!n) console.log("Nothing to retire.");
+      else if (values["dry-run"]) console.log(`Dry run: ${n} lesson(s) would be retired.`);
+      else console.log(`Retired ${retireLessons(root, cfg, plan)} lesson(s). Review with 'git diff ${cfg.memory.dir}/'.`);
+      return 0;
     }
     case "hook": {
       const name = rest[0] ?? "";

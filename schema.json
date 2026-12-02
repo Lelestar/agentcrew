@@ -355,6 +355,63 @@
       },
       "additionalProperties": false
     },
+    "review": {
+      "default": {},
+      "type": "object",
+      "properties": {
+        "role": {
+          "default": "critic",
+          "description": "Role whose prompt and model `agentcrew review` uses.",
+          "type": "string"
+        },
+        "run_proofs": {
+          "default": true,
+          "description": "Run the proof commands first. A red proof is a REJECT without calling a model.",
+          "type": "boolean"
+        },
+        "timeout_s": {
+          "default": 480,
+          "description": "Time limit for the reviewer CLI.",
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+        },
+        "max_diff_kb": {
+          "default": 200,
+          "description": "Larger diffs are cut; the reviewer reads the files itself.",
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
+      "additionalProperties": false
+    },
+    "close": {
+      "default": {},
+      "type": "object",
+      "properties": {
+        "role": {
+          "default": "scribe",
+          "description": "Role whose prompt and model `agentcrew close` uses.",
+          "type": "string"
+        },
+        "timeout_s": {
+          "default": 300,
+          "description": "Time limit for the scribe CLI.",
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+        },
+        "since_days": {
+          "default": 7,
+          "description": "Without an earlier close on this machine, look back this many days.",
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
+      "additionalProperties": false
+    },
     "loops": {
       "default": {},
       "type": "object",

@@ -21,7 +21,7 @@ describe("init + sync", () => {
     const r = init(root);
     expect(r.proof).toEqual(["npm run lint", "npm test"]);
     expect(loadConfig(root).proof).toEqual(["npm run lint", "npm test"]);
-    expect(read(root, ".gitignore")).toContain(".crew/.state/");
+    expect(read(root, ".gitignore")).toContain(".crew/.state/\n.claude/worktrees/");
     writeFileSync(join(root, ".crew/roles/critic.md"), "mine");
     expect(init(root).skipped).toContain(".crew/roles/critic.md");
     expect(read(root, ".crew/roles/critic.md")).toBe("mine");

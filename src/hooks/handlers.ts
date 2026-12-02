@@ -16,7 +16,7 @@ export interface HookContext {
 
 /** Paths agentcrew writes during a session; they must not count as "the agent changed something". */
 export function runtimePaths(cfg: Config): string[] {
-  return [`${STATE_DIR}/`, `${cfg.memory.dir}/failures.jsonl`];
+  return [`${STATE_DIR}/`, ".claude/worktrees/", `${cfg.memory.dir}/failures.jsonl`, `${cfg.memory.dir}/reviews.jsonl`];
 }
 
 export function onSessionStart(ctx: HookContext): HookResult {

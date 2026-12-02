@@ -1,4 +1,4 @@
-import type { Config, HarnessId } from "../core/config.js";
+import type { Config, Effort, HarnessId } from "../core/config.js";
 import type { TeamIR } from "../core/roles.js";
 import type { HookEvent, HookName, HookResult } from "../hooks/types.js";
 
@@ -27,6 +27,28 @@ export interface HarnessAdapter {
    * env var `envVar` (one machine), then crew.config `binaries.<id>` (whole team). See resolveBinary().
    */
   cli: { command: string; versionArgs: string[]; envVar: string };
+  /** How to run one prompt headless (agentcrew review / close) and read the final answer. */
+  headless(req: HeadlessRequest): HeadlessInvocation;
   /** Extra setup notes shown by doctor. */
   notes(cfg: Config): string[];
+}
+
+export interface HeadlessRequest {
+  cwd: string;
+  /** Sent on stdin. */
+  prompt: string;
+  model?: string;
+  effort?: Effort;
+  /** JSON Schema of the final answer, OpenAI "strict" style: every property required, no extra properties. */
+  schema: Record<string, unknown>;
+  /** none = no tools at all; readonly = may read the project (Codex: read-only sandbox). Never writes. */
+  tools: "none" | "readonly";
+  /** Private scratch folder for files the CLI needs (schema, last message). */
+  tmpDir: string;
+}
+
+export interface HeadlessInvocation {
+  args: string[];
+  /** The final answer once the CLI has exited, or an error message. */
+  finalText(stdout: string): { text?: string; error?: string };
 }

@@ -127,6 +127,23 @@ export const ConfigSchema = z
       })
       .strict()
       .prefault({}),
+    review: z
+      .object({
+        role: z.string().default("critic").describe("Role whose prompt and model `agentcrew review` uses."),
+        run_proofs: z.boolean().default(true).describe("Run the proof commands first. A red proof is a REJECT without calling a model."),
+        timeout_s: z.number().int().positive().default(480).describe("Time limit for the reviewer CLI."),
+        max_diff_kb: z.number().int().positive().default(200).describe("Larger diffs are cut; the reviewer reads the files itself."),
+      })
+      .strict()
+      .prefault({}),
+    close: z
+      .object({
+        role: z.string().default("scribe").describe("Role whose prompt and model `agentcrew close` uses."),
+        timeout_s: z.number().int().positive().default(300).describe("Time limit for the scribe CLI."),
+        since_days: z.number().int().positive().default(7).describe("Without an earlier close on this machine, look back this many days."),
+      })
+      .strict()
+      .prefault({}),
     loops: z
       .object({
         fix_rounds: z.number().int().nonnegative().default(2),
@@ -201,6 +218,16 @@ export function loadConfig(root: string): Config {
 /** Role mode with its default applied. */
 export function roleMode(name: string, role: RoleConfig): "main" | "subagent" {
   return role.mode ?? (name === "lead" ? "main" : "subagent");
+}
+
+/**
+ * Harness of the session that runs agentcrew, from the variables each harness sets for its shell commands
+ * (Codex: CODEX_THREAD_ID; Claude Code: CLAUDECODE=1). Undefined when run from a plain terminal.
+ */
+export function detectCurrentHarness(env: NodeJS.ProcessEnv = process.env): HarnessId | undefined {
+  if (env.CODEX_THREAD_ID || env.CODEX_SESSION_ID) return "codex";
+  if (env.CLAUDECODE === "1") return "claude-code";
+  return undefined;
 }
 
 /**

@@ -1,4 +1,4 @@
-import type { Config, HarnessId } from "../core/config.js";
+import { type Config, type HarnessId, resolveRoleHarness } from "../core/config.js";
 import { resolveProofCommand } from "../core/proof.js";
 import type { RoleIR, TeamIR } from "../core/roles.js";
 import type { HookName } from "../hooks/types.js";
@@ -93,11 +93,34 @@ export function accessRules(role: RoleIR, cfg: Config): string[] {
   return rules;
 }
 
+const HARNESS_NAMES: Record<HarnessId, string> = { "claude-code": "Claude Code", codex: "Codex" };
+
+/**
+ * When the review role must run on another provider than `harness`, its generated subagent there is a thin
+ * wrapper around `agentcrew review --via <other>`. Returns that prompt, or undefined for a normal role.
+ */
+export function delegatedPrompt(role: RoleIR, cfg: Config, harness: HarnessId): string | undefined {
+  if (role.name !== cfg.review.role) return undefined;
+  const target = resolveRoleHarness(role.config, cfg, harness);
+  if (target === harness) return undefined;
+  const other = HARNESS_NAMES[target];
+  const minutes = Math.ceil((cfg.review.timeout_s + (cfg.review.run_proofs ? cfg.hooks.verify_before_stop.timeout_s : 0)) / 60);
+  return [
+    `You are the ${role.name}. The review runs on ${other}, a different provider from the one that wrote the code, through agentcrew.`,
+    "",
+    `1. From the project root, run \`${cfg.hooks.command} review --via ${target}\`. It runs the proof commands, sends the uncommitted changes to ${other} and prints ACCEPT or REJECT. It can take several minutes: allow up to ${minutes} minutes (run it in the background if your shell tool has a shorter limit).`,
+    "2. Report its output verbatim: the verdict, the numbered fixes with `file:line`, and the LESSON line if any. The review is already recorded in the team memory.",
+    "3. Do not review the code yourself and do not modify any file.",
+    `4. If the command prints ERROR (${other} CLI missing, not logged in, timeout), report that the review could not run. Never invent a verdict.`,
+  ].join("\n");
+}
+
 function roleLine(role: RoleIR, cfg: Config): string {
   const bits: string[] = [];
   bits.push(role.mode === "main" ? "main session" : `subagent \`${role.name}\``);
   if (role.config.access !== "edit") bits.push(role.config.access);
-  if (role.config.harness === "other") bits.push("cross-model: preferably run by a different provider than the one that wrote the code");
+  if (role.name === cfg.review.role && role.config.harness !== "same") bits.push(`cross-model: runs \`${cfg.hooks.command} review\` on the other provider`);
+  else if (role.config.harness === "other") bits.push("cross-model: preferably run by a different provider than the one that wrote the code");
   else if (role.config.harness !== "same") bits.push(`preferably run in ${role.config.harness}`);
   return `- **${role.name}** (${bits.join(", ")}): ${role.description}`;
 }
@@ -132,7 +155,10 @@ export function agentsMdBlock(ir: TeamIR, cfg: Config): string {
   out.push("");
   out.push("### Team memory");
   out.push(`- Read \`${cfg.memory.dir}/lessons.md\` before planning (the most recent lessons are also injected at session start).`);
-  out.push(`- Only the scribe edits \`${cfg.memory.dir}/lessons.md\`; failed commands are logged automatically to \`${cfg.memory.dir}/failures.jsonl\`.`);
+  out.push(
+    `- Only the scribe edits \`${cfg.memory.dir}/lessons.md\`. Failed commands are logged automatically to \`${cfg.memory.dir}/failures.jsonl\`, reviews to \`${cfg.memory.dir}/reviews.jsonl\`.`,
+  );
+  out.push(`- To close a run, use the \`close-run\` skill, or \`${cfg.hooks.command} close\` to let the scribe run headless.`);
   out.push("");
   out.push("### Never");
   for (const p of cfg.guardrails.protected_paths) out.push(`- edit \`${p}\``);

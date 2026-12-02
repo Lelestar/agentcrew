@@ -1,4 +1,4 @@
-import { appendFileSync, mkdirSync } from "node:fs";
+import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { readText } from "./fsutil.js";
 
@@ -78,4 +78,116 @@ export function appendFailure(root: string, memoryDir: string, entry: FailureEnt
   const p = failuresPath(root, memoryDir);
   mkdirSync(dirname(p), { recursive: true });
   appendFileSync(p, `${JSON.stringify(entry)}\n`, "utf8");
+}
+
+export const reviewsPath = (root: string, memoryDir: string) => join(root, memoryDir, "reviews.jsonl");
+export const changelogPath = (root: string, memoryDir: string) => join(root, memoryDir, "changelog.md");
+
+export interface ReviewEntry {
+  ts: string;
+  /** Harness the review ran on, and the harness that asked for it (when known). */
+  reviewer: string;
+  requested_from?: string;
+  model?: string;
+  verdict: "ACCEPT" | "REJECT";
+  /** "model" = verdict from the reviewer; "proof" = a proof command failed, no model was called. */
+  source: "model" | "proof";
+  summary: string;
+  issues: number;
+  lesson?: string;
+  /** Texts of the active lessons the reviewer found relevant to this change (used to retire stale lessons). */
+  lessons_relevant: string[];
+}
+
+function appendJsonl(path: string, entry: unknown): void {
+  mkdirSync(dirname(path), { recursive: true });
+  appendFileSync(path, `${JSON.stringify(entry)}\n`, "utf8");
+}
+
+export function appendReview(root: string, memoryDir: string, entry: ReviewEntry): void {
+  appendJsonl(reviewsPath(root, memoryDir), entry);
+}
+
+/** Reads a JSON-lines file, skipping blank and malformed lines. */
+export function readJsonl<T>(path: string): T[] {
+  const text = readText(path);
+  if (!text) return [];
+  const out: T[] = [];
+  for (const line of text.split(/\r?\n/)) {
+    if (!line.trim()) continue;
+    try {
+      out.push(JSON.parse(line) as T);
+    } catch {
+      /* a hand-edited or truncated line: skip it */
+    }
+  }
+  return out;
+}
+
+export function appendChangelog(root: string, memoryDir: string, line: string): void {
+  const p = changelogPath(root, memoryDir);
+  const text = readText(p) ?? "# Team changelog\n";
+  writeFileSync(p, `${text.replace(/\s*$/, "")}\n- ${line}\n`, "utf8");
+}
+
+const sameLesson = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
+
+/**
+ * Edits lessons.md in place: appends new lessons at the end of `## Active` and moves retired ones
+ * (matched by text, case-insensitive) to the end of `## Retired`, keeping their date. Missing sections are created.
+ * Everything else in the file (comments, other sections, spacing) is kept.
+ */
+export function editLessons(markdown: string, change: { add?: readonly Lesson[]; retire?: readonly string[] }): string {
+  const lines = markdown.replace(/\r\n/g, "\n").split("\n");
+  const retire = change.retire ?? [];
+  const moved: string[] = [];
+  const sectionAt = (i: number) => /^##\s+(.+)$/.exec(lines[i]!)?.[1]?.trim().toLowerCase();
+
+  // 1. remove retired lines from Active
+  let section: string | undefined;
+  for (let i = 0; i < lines.length; i++) {
+    const h = sectionAt(i);
+    if (h) {
+      section = h;
+      continue;
+    }
+    if (!section?.startsWith("active")) continue;
+    const m = LESSON_LINE.exec(lines[i]!);
+    if (m && retire.some((r) => sameLesson(r, m[2]!))) {
+      moved.push(lines[i]!.trim());
+      lines.splice(i, 1);
+      i--;
+    }
+  }
+
+  const ensureSection = (name: string) => {
+    let idx = lines.findIndex((_, i) => sectionAt(i)?.startsWith(name.toLowerCase()));
+    if (idx === -1) {
+      while (lines.length && !lines[lines.length - 1]!.trim()) lines.pop();
+      lines.push("", `## ${name}`, "");
+      idx = lines.length - 2;
+    }
+    return idx;
+  };
+  /** Inserts after the last lesson line of the section (or right after its heading). */
+  const insertInto = (name: string, newLines: string[]) => {
+    if (!newLines.length) return;
+    const start = ensureSection(name);
+    let at = start + 1;
+    for (let i = start + 1; i < lines.length && !sectionAt(i); i++) if (LESSON_LINE.test(lines[i]!) && !lines[i]!.trimStart().startsWith("<!--")) at = i + 1;
+    if (at === start + 1 && lines[at] === "") at++; // keep one blank line under the heading
+    lines.splice(at, 0, ...newLines);
+    const after = at + newLines.length;
+    if (after < lines.length && sectionAt(after)) lines.splice(after, 0, "");
+  };
+
+  insertInto("Active", (change.add ?? []).map((l) => `- ${l.date ? `[${l.date}] ` : ""}${l.text.replace(/\s+/g, " ").trim()}`));
+  insertInto("Retired", moved);
+  return lines.join("\n").replace(/\n*$/, "\n");
+}
+
+export function writeLessons(root: string, memoryDir: string, markdown: string): void {
+  const p = lessonsPath(root, memoryDir);
+  mkdirSync(dirname(p), { recursive: true });
+  writeFileSync(p, markdown, "utf8");
 }

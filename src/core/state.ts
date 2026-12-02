@@ -31,3 +31,20 @@ export function writeStopState(root: string, state: StopState): void {
   writeFileSync(tmp, JSON.stringify(state, null, 2));
   renameSync(tmp, file(root));
 }
+
+const closeFile = (root: string) => join(root, STATE_DIR, "close.json");
+
+/** When `agentcrew close` last ran on this machine. */
+export function readLastClose(root: string): string | undefined {
+  try {
+    const v = JSON.parse(readFileSync(closeFile(root), "utf8")) as { lastClose?: unknown };
+    return typeof v.lastClose === "string" ? v.lastClose : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export function writeLastClose(root: string, ts: string): void {
+  mkdirSync(join(root, STATE_DIR), { recursive: true });
+  writeFileSync(closeFile(root), JSON.stringify({ lastClose: ts }, null, 2));
+}

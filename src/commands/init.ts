@@ -60,6 +60,7 @@ export function init(root: string): InitResult {
     files[targetPath(rel)] = content;
   }
   files["team/failures.jsonl"] = "";
+  files["team/reviews.jsonl"] = "";
   files["team/proposals/.gitkeep"] = "";
 
   for (const [path, content] of Object.entries(files)) {
@@ -71,10 +72,13 @@ export function init(root: string): InitResult {
     result.created.push(path);
   }
 
+  // Runtime state, and the worktrees Claude Code keeps for subagents with `isolation: worktree` that changed files.
   const gitignore = readText(join(root, ".gitignore")) ?? "";
-  if (!gitignore.split(/\r?\n/).some((l) => l.trim() === `${STATE_DIR}/`)) {
-    writeText(join(root, ".gitignore"), `${gitignore}${gitignore && !gitignore.endsWith("\n") ? "\n" : ""}# agentcrew runtime state\n${STATE_DIR}/\n`);
-    result.created.push(".gitignore (entry)");
+  const present = new Set(gitignore.split(/\r?\n/).map((l) => l.trim()));
+  const missing = [`${STATE_DIR}/`, ".claude/worktrees/"].filter((e) => !present.has(e));
+  if (missing.length) {
+    writeText(join(root, ".gitignore"), `${gitignore}${gitignore && !gitignore.endsWith("\n") ? "\n" : ""}# agentcrew runtime state\n${missing.join("\n")}\n`);
+    result.created.push(".gitignore (entries)");
   }
   return result;
 }
