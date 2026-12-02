@@ -54,5 +54,6 @@ On Windows 11, with Claude Code 2.1.334 and Codex CLI 0.173:
 - **Run.** Claude team (Opus lead, Haiku router and workers) with Codex as critic:
   - A median function plus a small CLI, with tests: the lead wrote one brief, since the two parts share `test.js`. Codex rejected twice (blank arguments read as 0, CLI tests that could not catch swapped fields). The worker fixed both and the third review accepted. 3 min 21 s, 8 agent runs. The scribe turned the two rejections into lessons.
   - Two independent parts (a function with its tests, and a README): two briefs, both workers in parallel, accepted at the first review. 61 s, 4 agent runs.
+- **Tuning.** `propose` (Claude Opus) read the history and found that reviews kept rejecting untested code. It proposed one change to the worker prompt: test every changed function, edge cases included. `tune --runner` on the "clamp" task: 10/10 on both sides. The proposal got its ACCEPT without a REJECT and used 42 % fewer tokens, but it was dropped because the score did not go up. That is the rule of the method; see [weekly tuning](tuning.md#noise-and-cost) on few tasks and a maxed-out score.
 
 CI runs the test suite on Ubuntu, Windows and macOS.

@@ -40,7 +40,10 @@ memory:
   max_new_per_run: 5
 
 loops:
-  fix_rounds: 2
+  fix_rounds: 2   # fix rounds after a REJECT, then the human
+  # Weekly tuning (agentcrew propose / tune): keep a team change only if the exam score goes up
+  # and tokens per task grow by at most this share.
+  tuning: { max_cost_increase: 0.1 }
 
 # Agents that agentcrew starts itself (`run`, `eval`) work in throwaway git worktrees outside the project.
 headless:

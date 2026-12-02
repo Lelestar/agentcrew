@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
 import type { Usage } from "../adapters/types.js";
-import { type Config, ConfigError, HARNESS_IDS, type HarnessId, resolveRoleHarness, roleMode } from "../core/config.js";
+import { type Config, ConfigError, HARNESS_IDS, type HarnessId, loadConfig, resolveRoleHarness, roleMode } from "../core/config.js";
 import { readText } from "../core/fsutil.js";
 import { diffForReview, requireGitRepo } from "../core/git.js";
 import { type GoldenTask, loadGoldenTasks } from "../core/golden.js";
@@ -10,7 +10,7 @@ import { headlessEdit, roleModel, runAgent, runHeadless, selfCommand } from "../
 import { changelogPath, readJsonl, type ReviewEntry, reviewsPath } from "../core/memory.js";
 import { formatProofFailure, type ProofResult, runProofs } from "../core/proof.js";
 import { loadTeam } from "../core/roles.js";
-import { createTeamWorktree, freezeWorktree, removeTeamWorktree, type TeamWorktree } from "../core/worktree.js";
+import { createTeamWorktree, freezeWorktree, removeTeamWorktree, type TeamFile, type TeamWorktree } from "../core/worktree.js";
 import { runtimePaths } from "../hooks/handlers.js";
 import { Budget, newRunReport, type RunKind, type RunStatus, runGraph } from "./run.js";
 
@@ -65,6 +65,10 @@ export interface EvalOptions {
   hooksCommand?: string;
   /** Run the whole team graph (agentcrew run) instead of one lead session. */
   runner?: boolean;
+  /** Team files changed for this run only (agentcrew tune). The exam itself (tasks, grader, proofs) stays the project's. */
+  overlay?: readonly TeamFile[];
+  /** Add a row to the scoreboard (default true). */
+  scoreboard?: boolean;
   onProgress?: (line: string) => void;
 }
 
@@ -141,32 +145,41 @@ function reviewRounds(entries: ReviewEntry[]): { reviews: number; rejects: numbe
 }
 
 async function runTask(root: string, cfg: Config, task: GoldenTask, harness: HarnessId, opts: EvalOptions): Promise<TaskResult> {
-  const lead = leadRole(cfg);
-  const { model } = lead ? roleModel(cfg, lead, harness) : {};
-  const result: TaskResult = { task: task.name, title: task.title, status: "done", harness, ...(model ? { model } : {}) };
+  const result: TaskResult = { task: task.name, title: task.title, status: "done", harness };
   if (task.problems.length) return { ...result, status: "invalid", error: task.problems.join("; ") };
 
   let wt: TeamWorktree;
+  let team: Config;
   try {
-    wt = createTeamWorktree(root, cfg, { base: task.base, hooksCommand: opts.hooksCommand ?? selfCommand(), purpose: "eval" });
+    wt = createTeamWorktree(root, cfg, { base: task.base, hooksCommand: opts.hooksCommand ?? selfCommand(), purpose: "eval", overlay: opts.overlay });
   } catch (e) {
     return { ...result, status: "setup-error", error: (e as Error).message };
   }
   try {
-    const r = await workAndGrade(root, cfg, task, wt, result, opts);
+    // The team under test is the one in the worktree (current team, plus a proposal's changes).
+    try {
+      team = loadConfig(wt.dir);
+    } catch (e) {
+      return { ...result, status: "setup-error", error: `team config: ${(e as Error).message}` };
+    }
+    const lead = leadRole(team);
+    const { model } = lead ? roleModel(team, lead, harness) : {};
+    if (model) result.model = model;
+    const r = await workAndGrade(root, cfg, team, task, wt, result, opts);
     return opts.keep ? { ...r, worktree: wt.dir } : r;
   } finally {
     if (!opts.keep) removeTeamWorktree(root, wt);
   }
 }
 
-async function workAndGrade(root: string, cfg: Config, task: GoldenTask, wt: TeamWorktree, result: TaskResult, opts: EvalOptions): Promise<TaskResult> {
+/** `cfg` is the project's (the exam: grader, proofs); `team` is the team under test (agents, models, setup). */
+async function workAndGrade(root: string, cfg: Config, team: Config, task: GoldenTask, wt: TeamWorktree, result: TaskResult, opts: EvalOptions): Promise<TaskResult> {
   const { harness, model } = result;
-  const lead = leadRole(cfg);
-  const effort = lead ? roleModel(cfg, lead, harness).effort : undefined;
+  const lead = leadRole(team);
+  const effort = lead ? roleModel(team, lead, harness).effort : undefined;
 
   // 0. Dependencies, then freeze: the agent's work is exactly the diff from this commit.
-  const setup = task.setup ?? cfg.headless.setup;
+  const setup = task.setup ?? team.headless.setup;
   if (setup.length) {
     opts.onProgress?.(`  setup: ${setup.length} command(s)`);
     const s = await runProofs(setup, { cwd: wt.dir, budgetMs: 20 * 60_000, tailLines: 20 });
@@ -180,14 +193,14 @@ async function workAndGrade(root: string, cfg: Config, task: GoldenTask, wt: Tea
   if (opts.runner) {
     const report = newRunReport(`eval-${task.name}`, task.prompt, harness, new Date());
     const started = Date.now();
-    await runGraph({ cfg, wt, task: task.prompt, lead: harness, budget: new Budget(timeoutMin, cfg.run.max_tokens, started), report, workerDirs: [], onProgress: (l) => opts.onProgress?.(`  ${l}`) });
+    await runGraph({ cfg: team, wt, task: task.prompt, lead: harness, budget: new Budget(timeoutMin, team.run.max_tokens, started), report, workerDirs: [], onProgress: (l) => opts.onProgress?.(`  ${l}`) });
     result.runner = { kind: report.kind, status: report.status, briefs: report.briefs.length, agents: report.steps.length };
     Object.assign(result, { duration_s: Math.round((Date.now() - started) / 1000), usage: report.usage });
     if (report.status === "error" || report.status === "budget") Object.assign(result, { status: "agent-error", error: report.error });
     agentSummary = [report.plan?.summary, ...report.briefs.map((b) => b.report && `${b.id}: ${b.report}`)].filter(Boolean).join("\n\n") || undefined;
   } else {
     opts.onProgress?.(`  agent: ${harness}${model ? ` (${model})` : ""} working…`);
-    const agent = await runAgent(cfg, harness, { cwd: wt.dir, prompt: agentPrompt(task), model, effort, ...headlessEdit(cfg) }, timeoutMin * 60_000, { nested: false });
+    const agent = await runAgent(team, harness, { cwd: wt.dir, prompt: agentPrompt(task), model, effort, ...headlessEdit(team) }, timeoutMin * 60_000, { nested: false });
     Object.assign(result, { duration_s: Math.round(agent.durationMs / 1000), ...(agent.usage ? { usage: agent.usage } : {}) });
     if (agent.ok) agentSummary = agent.value;
     else Object.assign(result, { status: "agent-error", error: agent.error });
@@ -197,7 +210,7 @@ async function workAndGrade(root: string, cfg: Config, task: GoldenTask, wt: Tea
   const diff = diffForReview(wt.dir, { base: setupCommit, ignore: runtimePaths(cfg), maxBytes: cfg.review.max_diff_kb * 1024 });
   const v = cfg.hooks.verify_before_stop;
   const proofs = cfg.proof.length ? await runProofs(cfg.proof, { cwd: wt.dir, budgetMs: v.timeout_s * 1000, tailLines: v.tail_lines }) : [];
-  const rounds = reviewRounds(readJsonl<ReviewEntry>(reviewsPath(wt.dir, cfg.memory.dir)).filter((e) => e.source === "model"));
+  const rounds = reviewRounds(readJsonl<ReviewEntry>(reviewsPath(wt.dir, team.memory.dir)).filter((e) => e.source === "model"));
   Object.assign(result, { proofs_ok: proofs.every((p) => p.ok), reviews: rounds.reviews, rejects_before_accept: rounds.rejects });
 
   // 3. The grader, on the other provider by default.
@@ -331,10 +344,14 @@ export async function runEval(root: string, cfg: Config, opts: EvalOptions = {})
 
   mkdirSync(resultsDir, { recursive: true });
   writeFileSync(join(resultsDir, `${id}.json`), `${JSON.stringify(run, null, 2)}\n`);
-  const board = join(root, cfg.memory.dir, "scoreboard.md");
-  const churn = lessonChurn(readText(changelogPath(root, cfg.memory.dir)) ?? "", now);
-  writeFileSync(board, appendScoreboardRow(readText(board), scoreboardRow(run, churn)));
+  if (opts.scoreboard !== false) addScoreboardRow(root, cfg, run);
   return run;
+}
+
+export function addScoreboardRow(root: string, cfg: Config, run: EvalRun): void {
+  const board = join(root, cfg.memory.dir, "scoreboard.md");
+  const churn = lessonChurn(readText(changelogPath(root, cfg.memory.dir)) ?? "", new Date(run.date));
+  writeFileSync(board, appendScoreboardRow(readText(board), scoreboardRow(run, churn)));
 }
 
 export function formatEval(run: EvalRun, cfg: Config): string {

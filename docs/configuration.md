@@ -44,6 +44,7 @@ The proofs decide whether work is done: the stop hook, `review` and `eval` all r
 | `headless` | | Agents agentcrew starts itself (`run`, `eval`): `setup` (dependency install in each fresh worktree, guessed by `init`), `allow_shell`, `trust_codex_hooks`, `codex_sandbox`. |
 | `run` | | `timeout_min`, `max_tokens`, `max_briefs`, `close`, `branch_prefix`. See [team runner](run.md). |
 | `eval` | | `timeout_min`, `dir`, `results_dir`. See [golden-task exam](eval.md). |
+| `loops.tuning` | | `max_cost_increase` (0.1), `role`, `repeat`, `runner`, `min_days_between`, `timeout_s`. See [weekly tuning](tuning.md). |
 | `binaries.<harness>` | `PATH` lookup | Path to the `claude` or `codex` executable for the whole team. On one machine only, use `AGENTCREW_CLAUDE_BIN` / `AGENTCREW_CODEX_BIN`. |
 
 After editing the config or a role, run `agentcrew sync`.

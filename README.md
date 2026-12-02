@@ -13,6 +13,7 @@ You describe roles, models and proof commands in one config file. agentcrew writ
 - **Team memory.** Failed commands and reviewer feedback become short lessons, loaded into every new session.
 - **Team runner.** One command runs the whole graph: a router, a lead that writes briefs, workers in parallel, the cross-model critic, and a scribe. The result lands on a branch for you to merge.
 - **Exam.** Golden tasks from your project score the team over time, so you can tell whether a change made it better.
+- **Weekly tuning.** The team proposes one change to itself. It is kept only if the exam score goes up at a similar cost.
 
 ## Quick start
 
@@ -32,6 +33,7 @@ Before `sync`, check the proof commands in `crew.config.yaml`. Then work in Clau
 | `agentcrew close` | Turns recent failures and reviewer lessons into rules in `team/lessons.md`. |
 | `agentcrew lessons list\|retire` | Shows which lessons reviews still find relevant, and retires the stale ones. |
 | `agentcrew eval` | Runs the golden tasks with the current team. The other provider grades them, and the score goes to `team/scoreboard.md`. |
+| `agentcrew propose` / `tune` | One proposed team change, then an A/B exam that keeps it or drops it. |
 
 ## Documentation
 
@@ -40,11 +42,12 @@ Before `sync`, check the proof commands in `crew.config.yaml`. Then work in Clau
 - [Team runner](docs/run.md): `run`, the graph, budgets, the result branch.
 - [Review and lessons](docs/review-and-lessons.md): `review`, `close`, `lessons`.
 - [Golden-task exam](docs/eval.md): writing tasks, `eval`, the scoreboard and what its costs mean.
+- [Weekly tuning](docs/tuning.md): `propose`, `tune`, the keep rule, scheduling.
 - [Harness notes](docs/harnesses.md): Claude Code and Codex specifics, Windows, desktop apps, tested versions.
 
 ## Status
 
-Early (0.4), tested on Windows with Claude Code and the Codex CLI. Next: the weekly tuning loop, which A/B-tests one team change at a time with `eval` (0.5). See the [changelog](CHANGELOG.md).
+Early (0.5): every layer and loop of the method is in place, tested on Windows with Claude Code and the Codex CLI. See the [changelog](CHANGELOG.md).
 
 ## Credits
 

@@ -17,6 +17,12 @@ export interface TeamWorktree {
   setupCommit?: string;
 }
 
+/** A team file (config, role, skill, lessons) with its full new content, relative to the project root. */
+export interface TeamFile {
+  path: string;
+  content: string;
+}
+
 export const AGENTCREW_IDENTITY = ["-c", "user.name=agentcrew", "-c", "user.email=agentcrew@localhost"];
 
 /**
@@ -25,7 +31,7 @@ export const AGENTCREW_IDENTITY = ["-c", "user.name=agentcrew", "-c", "user.emai
  * results are removed so no agent reads the checklists. Hooks call `hooksCommand`, so the worktree needs no
  * install of agentcrew.
  */
-export function createTeamWorktree(root: string, cfg: Config, opts: { base?: string; hooksCommand: string; purpose: "eval" | "run" }): TeamWorktree {
+export function createTeamWorktree(root: string, cfg: Config, opts: { base?: string; hooksCommand: string; purpose: "eval" | "run"; overlay?: readonly TeamFile[] }): TeamWorktree {
   const base = opts.base ?? "HEAD";
   const rev = git(root, ["rev-parse", "--verify", "--quiet", `${base}^{commit}`]);
   if (!rev.ok) throw new Error(`git: unknown revision '${base}'`);
@@ -51,6 +57,11 @@ export function createTeamWorktree(root: string, cfg: Config, opts: { base?: str
     if (existsSync(lessons)) cpSync(lessons, join(dir, cfg.memory.dir, "lessons.md"));
     for (const f of ["failures.jsonl", "reviews.jsonl"]) writeFileSync(join(dir, cfg.memory.dir, f), "");
     for (const d of [cfg.eval.dir, cfg.eval.results_dir]) rmSync(join(dir, d), { recursive: true, force: true });
+    // A proposed team change (agentcrew tune) goes on top of the current team.
+    for (const f of opts.overlay ?? []) {
+      mkdirSync(dirname(join(dir, f.path)), { recursive: true });
+      writeFileSync(join(dir, f.path), f.content);
+    }
 
     // 2. Native files for that setup, with hooks pointing at this agentcrew.
     const wcfg = loadConfig(dir);

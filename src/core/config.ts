@@ -192,7 +192,22 @@ export const ConfigSchema = z
     loops: z
       .object({
         fix_rounds: z.number().int().nonnegative().default(2),
-        tuning: z.object({ max_cost_increase: z.number().nonnegative().default(0.1) }).strict().prefault({}),
+        tuning: z
+          .object({
+            max_cost_increase: z
+              .number()
+              .nonnegative()
+              .default(0.1)
+              .describe("A proposal is kept only if the exam score goes up and the tokens per task grow by at most this share (0.1 = 10 %)."),
+            role: z.string().default("lead").describe("Role whose prompt and model write the proposal (`agentcrew propose`)."),
+            timeout_s: z.number().int().positive().default(900).describe("Time limit for writing a proposal."),
+            repeat: z.number().int().positive().default(1).describe("Runs of the exam per side in `agentcrew tune`. More runs, less noise, more cost."),
+            runner: z.boolean().default(false).describe("Score both sides with the whole team graph (`eval --runner`) instead of one lead session."),
+            min_days_between: z.number().int().nonnegative().default(7).describe("One change at a time: `propose` refuses while a proposal from the last N days is pending or kept."),
+          })
+          .strict()
+          .prefault({})
+          .describe("The weekly tuning loop: `agentcrew propose`, then `agentcrew tune`."),
       })
       .strict()
       .prefault({}),

@@ -11,6 +11,7 @@ import { init } from "./commands/init.js";
 import { formatStats, lessonStats, planRetire, retireLessons } from "./commands/lessons.js";
 import { formatReview, review } from "./commands/review.js";
 import { formatRun, run } from "./commands/run.js";
+import { applyKept, formatPropose, formatTune, propose, scheduleHint, tune } from "./commands/tune.js";
 import { ConfigError, loadConfig } from "./core/config.js";
 import { findProjectRoot } from "./core/fsutil.js";
 import { loadGoldenTasks } from "./core/golden.js";
@@ -40,6 +41,13 @@ Usage:
   agentcrew eval [task…] [--harness <harness>] [--label <name>] [--runner] [--keep] [--list]
                                  Golden-task exam: each task runs in a throwaway worktree with the current
                                  team, the other provider grades the checklist, a row goes to the scoreboard
+  agentcrew propose [--via <harness>] [--force] [--print-schedule]
+                                 Weekly tuning, step 1: one proposed change to the team, from the scoreboard,
+                                 exams, reviews and runs, written to team/proposals/ and not applied
+  agentcrew tune [<proposal>] [--harness <harness>] [--runner] [--repeat <n>] [--no-apply] [--apply]
+                                 Weekly tuning, step 2: A/B exam, current team vs the proposal. Kept only if
+                                 the score goes up and tokens per task grow at most loops.tuning.max_cost_increase
+                                 (exit 0 kept and applied to the working tree, 1 dropped, 2 error)
   agentcrew hook <name> --harness <claude-code|codex>
                                  Hook entry point (called by the harnesses, JSON on stdin)
 
@@ -76,6 +84,11 @@ async function main(argv: string[]): Promise<number> {
       file: { type: "string" },
       kind: { type: "string" },
       plan: { type: "boolean" },
+      force: { type: "boolean" },
+      "print-schedule": { type: "boolean" },
+      repeat: { type: "string" },
+      "no-apply": { type: "boolean" },
+      apply: { type: "boolean" },
       version: { type: "boolean", short: "v" },
       help: { type: "boolean", short: "h" },
     },
@@ -188,6 +201,32 @@ async function main(argv: string[]): Promise<number> {
       const r = await run(root, cfg, task, { harness: values.harness, kind: values.kind, planOnly: values.plan, keep: values.keep, onProgress: (l) => console.error(l) });
       console.log(values.json ? JSON.stringify(r, null, 2) : `\n${formatRun(r, cfg)}`);
       return { answered: 0, planned: 0, accepted: 0, "needs-human": 1, budget: 1, "no-changes": 1, error: 2 }[r.status];
+    }
+    case "propose": {
+      const root = projectRoot(cwd);
+      const cfg = loadConfig(root);
+      if (values["print-schedule"]) {
+        console.log(scheduleHint(root, cfg));
+        return 0;
+      }
+      const r = await propose(root, cfg, { via: values.via, force: values.force });
+      console.log(values.json ? JSON.stringify(r, null, 2) : formatPropose(r));
+      return { written: 0, nothing: 1, refused: 1, error: 2 }[r.status];
+    }
+    case "tune": {
+      const root = projectRoot(cwd);
+      const cfg = loadConfig(root);
+      if (values.apply) {
+        if (!rest[0]) throw new ConfigError("tune --apply: give the proposal id.");
+        const p = applyKept(root, cfg, rest[0]);
+        console.log(`Applied ${p.id} to the working tree and synced. Review with 'git diff', then commit.`);
+        return 0;
+      }
+      const repeat = values.repeat === undefined ? undefined : Number(values.repeat);
+      if (repeat !== undefined && !(Number.isInteger(repeat) && repeat > 0)) throw new ConfigError("--repeat: a positive whole number");
+      const r = await tune(root, cfg, { id: rest[0], harness: values.harness, runner: values.runner, repeat, noApply: values["no-apply"], onProgress: (l) => console.error(l) });
+      console.log(values.json ? JSON.stringify(r, null, 2) : `\n${formatTune(r, cfg)}`);
+      return r.ab.decision === "keep" ? 0 : 1;
     }
     case "hook": {
       const name = rest[0] ?? "";

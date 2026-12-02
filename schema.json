@@ -558,13 +558,46 @@
           "maximum": 9007199254740991
         },
         "tuning": {
+          "description": "The weekly tuning loop: `agentcrew propose`, then `agentcrew tune`.",
           "default": {},
           "type": "object",
           "properties": {
             "max_cost_increase": {
               "default": 0.1,
+              "description": "A proposal is kept only if the exam score goes up and the tokens per task grow by at most this share (0.1 = 10 %).",
               "type": "number",
               "minimum": 0
+            },
+            "role": {
+              "default": "lead",
+              "description": "Role whose prompt and model write the proposal (`agentcrew propose`).",
+              "type": "string"
+            },
+            "timeout_s": {
+              "default": 900,
+              "description": "Time limit for writing a proposal.",
+              "type": "integer",
+              "exclusiveMinimum": 0,
+              "maximum": 9007199254740991
+            },
+            "repeat": {
+              "default": 1,
+              "description": "Runs of the exam per side in `agentcrew tune`. More runs, less noise, more cost.",
+              "type": "integer",
+              "exclusiveMinimum": 0,
+              "maximum": 9007199254740991
+            },
+            "runner": {
+              "default": false,
+              "description": "Score both sides with the whole team graph (`eval --runner`) instead of one lead session.",
+              "type": "boolean"
+            },
+            "min_days_between": {
+              "default": 7,
+              "description": "One change at a time: `propose` refuses while a proposal from the last N days is pending or kept.",
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
             }
           },
           "additionalProperties": false
