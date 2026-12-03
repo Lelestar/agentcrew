@@ -87,17 +87,22 @@ export async function close(root: string, cfg: Config, opts: CloseOptions = {}):
   const now = opts.now ?? new Date();
   const roleName = cfg.close.role;
   if (!cfg.roles[roleName]?.enabled) throw new ConfigError(`close.role is '${roleName}' but crew.config.yaml has no enabled role with that name.`);
-  const sinceInput = opts.since ?? readLastClose(root) ?? new Date(now.getTime() - cfg.close.since_days * 86_400_000).toISOString();
+  const pendingFrom = readLastClose(root) ?? new Date(now.getTime() - cfg.close.since_days * 86_400_000).toISOString();
+  const sinceInput = opts.since ?? pendingFrom;
   const sinceMs = Date.parse(sinceInput);
   if (Number.isNaN(sinceMs)) throw new ConfigError(`--since: not a date: '${sinceInput}'`);
   const since = new Date(sinceMs).toISOString();
+  // A pass that starts later than the last close leaves entries unread: the next close must still see them.
+  const markClosed = () => {
+    if (!(sinceMs > Date.parse(pendingFrom))) writeLastClose(root, now.toISOString());
+  };
   const after = (ts: unknown) => typeof ts === "string" && Date.parse(ts) > sinceMs;
 
   const failures = readJsonl<FailureEntry>(failuresPath(root, cfg.memory.dir)).filter((f) => after(f.ts)).slice(-40);
   const reviews = readJsonl<ReviewEntry>(reviewsPath(root, cfg.memory.dir)).filter((r) => after(r.ts) && r.verdict === "REJECT" && r.lesson);
   const report: CloseReport = { status: "nothing", since, inputs: { failures: failures.length, reviewLessons: reviews.length }, added: [], retired: [] };
   if (!failures.length && !reviews.length) {
-    if (!opts.dryRun) writeLastClose(root, now.toISOString());
+    if (!opts.dryRun) markClosed();
     return report;
   }
 
@@ -140,7 +145,7 @@ export async function close(root: string, cfg: Config, opts: CloseOptions = {}):
     cfg.memory.dir,
     `${date} close (scribe on ${scribe}): +${added.length} lesson(s), retired ${retired.length}. ${a.notes.replace(/\s+/g, " ").trim()}${added.length || retired.length ? ` Revert: git checkout -- ${cfg.memory.dir}/lessons.md ${cfg.memory.dir}/changelog.md` : ""}`,
   );
-  writeLastClose(root, now.toISOString());
+  markClosed();
   return { ...report, status: "applied" };
 }
 

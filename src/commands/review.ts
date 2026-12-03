@@ -58,6 +58,8 @@ export interface ReviewOptions {
   /** Review the changes since this git revision (default HEAD: the uncommitted work). */
   base?: string;
   skipProof?: boolean;
+  /** What was asked for (the request, the briefs with their "done means"): the reviewer checks the change against it. */
+  request?: string;
   env?: NodeJS.ProcessEnv;
 }
 
@@ -86,13 +88,19 @@ function pickReviewer(cfg: Config, roleName: string, via: string | undefined, en
   return { reviewer: resolveRoleHarness(cfg.roles[roleName]!, cfg, from ?? cfg.lead_harness), from };
 }
 
-export function reviewPrompt(rolePrompt: string, ctx: { proofs: ProofResult[]; skipped: boolean; lessons: string[]; diff: ReviewDiff }): string {
+export function reviewPrompt(rolePrompt: string, ctx: { proofs: ProofResult[]; skipped: boolean; lessons: string[]; diff: ReviewDiff; request?: string }): string {
+  const request = ctx.request?.trim();
   const out: string[] = [rolePrompt.trim(), "", "---", "", "# Headless review (agentcrew review)", ""];
   out.push("These instructions replace any other answer format above.");
   if (ctx.skipped) out.push("- The proof commands were not run for this review.");
   else if (ctx.proofs.length) out.push(`- agentcrew already ran the proof commands and they pass (${ctx.proofs.map((p) => `\`${p.command}\``).join(", ")}). Do not run them again.`);
   else out.push("- No proof commands are configured: judge from the code alone and say so in the summary.");
   out.push("- Review the change below. You may read any file of the project to check it. Do not modify anything.");
+  if (request) {
+    out.push(
+      "- Check it against the request below: go through every part and every \"done means\" item. A missing or half-done part is a REJECT, and so is a change to a file the request neither names nor needs.",
+    );
+  } else out.push("- The request behind this change was not given: judge the change on its own.");
   out.push(
     "- REJECT only for real problems: a bug on inputs the code can realistically get, a requirement not met, missing or weakened tests, a claim the code does not support.",
   );
@@ -111,6 +119,7 @@ export function reviewPrompt(rolePrompt: string, ctx: { proofs: ProofResult[]; s
   }
   out.push("", "## Answer", "Reply with one JSON object and nothing else:");
   out.push('{"verdict": "ACCEPT" | "REJECT", "summary": "one or two sentences", "issues": [{"file": "path", "line": 12, "problem": "...", "fix": "..."}], "lesson": "rule" | null, "lessons_relevant": [1, 3]}');
+  if (request) out.push("", "## Request", request);
   out.push("", `## Change (vs ${ctx.diff.base}; files: ${ctx.diff.files.join(", ")})`);
   if (ctx.diff.truncated) out.push("The diff is cut: read the listed files yourself for the rest.");
   out.push("```diff", ctx.diff.text, "```");
@@ -160,7 +169,7 @@ export async function review(root: string, cfg: Config, opts: ReviewOptions = {}
   const outcome = await runHeadless<Answer>(
     cfg,
     reviewer,
-    { cwd: root, prompt: reviewPrompt(role.prompt, { proofs, skipped, lessons, diff }), model, effort, schema: REVIEW_JSON_SCHEMA, tools: "readonly" },
+    { cwd: root, prompt: reviewPrompt(role.prompt, { proofs, skipped, lessons, diff, request: opts.request }), model, effort, schema: REVIEW_JSON_SCHEMA, tools: "readonly" },
     (v) => AnswerSchema.parse(v),
     cfg.review.timeout_s * 1000,
   );

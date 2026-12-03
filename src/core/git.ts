@@ -3,8 +3,14 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { spawnSyncSafe } from "./proc.js";
 
+/**
+ * Settings of the user's git config that would change what agentcrew reads or make a commit wait for a passphrase.
+ * noprefix/mnemonicPrefix: patches must have a/ and b/ prefixes, or `git apply` puts files in the wrong folder.
+ */
+const NEUTRAL_CONFIG = ["core.quotepath=off", "diff.noprefix=false", "diff.mnemonicPrefix=false", "commit.gpgsign=false"].flatMap((c) => ["-c", c]);
+
 export function git(cwd: string, args: string[]): { ok: boolean; out: string; err: string; spawnError?: string } {
-  const r = spawnSyncSafe("git", args, { cwd, encoding: "utf8", windowsHide: true, maxBuffer: 64 * 1024 * 1024 });
+  const r = spawnSyncSafe("git", [...NEUTRAL_CONFIG, ...args], { cwd, encoding: "utf8", windowsHide: true, maxBuffer: 64 * 1024 * 1024 });
   return { ok: r.status === 0, out: r.stdout ?? "", err: (r.stderr ?? "").trim(), ...(r.error ? { spawnError: r.error.message } : {}) };
 }
 
@@ -26,34 +32,64 @@ export function requireGitRepo(cwd: string, why: string): void {
   if (r.out.trim() !== "true") throw new Error(`${why} needs a git repository.`);
 }
 
+/** File names printed by a git command run with `-z` (git quotes and escapes unusual names without it). */
+export function gitPaths(cwd: string, args: string[]): string[] {
+  return git(cwd, args).out.split("\0").filter(Boolean);
+}
+
+/** Untracked files that are not ignored. */
+export function untrackedFiles(cwd: string, pathspec: readonly string[] = []): string[] {
+  return gitPaths(cwd, ["ls-files", "-z", "--others", "--exclude-standard", "--", ".", ...pathspec]);
+}
+
+export interface StatusEntry {
+  /** Two-letter status, e.g. " M", "??", "R ". */
+  code: string;
+  /** Path, and for a rename or copy also the path it came from. */
+  paths: string[];
+}
+
+export function statusEntries(cwd: string): StatusEntry[] {
+  const tokens = gitPaths(cwd, ["status", "--porcelain", "-z", "--untracked-files=all"]);
+  const out: StatusEntry[] = [];
+  for (let i = 0; i < tokens.length; i++) {
+    const code = tokens[i]!.slice(0, 2);
+    const paths = [tokens[i]!.slice(3)];
+    if (/[RC]/.test(code) && i + 1 < tokens.length) paths.push(tokens[++i]!);
+    out.push({ code, paths });
+  }
+  return out;
+}
+
 /** Changes vs HEAD, ignoring paths agentcrew itself writes during a session (state, failure ledger). */
 export function workingTreeStatus(cwd: string, ignore: readonly string[] = []): string {
-  const r = git(cwd, ["status", "--porcelain", "--untracked-files=all"]);
-  return r.out
-    .split("\n")
-    .filter((l) => l.trim() && !ignore.some((p) => l.slice(3).replace(/"/g, "").startsWith(p)))
+  return statusEntries(cwd)
+    .filter((e) => !e.paths.every((f) => ignore.some((p) => f.startsWith(p))))
+    .map((e) => `${e.code} ${e.paths.join(" <- ")}`)
     .join("\n");
 }
 
 /**
- * Fingerprint of the working tree content (tracked diff + untracked file list).
+ * Fingerprint of the working tree content (tracked diff + untracked files).
  * Used to skip re-running proofs when nothing changed since the last green run.
  */
 export function workingTreeFingerprint(cwd: string, ignore: readonly string[] = []): string {
   const status = workingTreeStatus(cwd, ignore);
   const excludes = ignore.map((p) => `:(exclude)${p}`);
   const diff = git(cwd, ["diff", "HEAD", "--no-color", "--", ".", ...excludes]);
-  const untracked = git(cwd, ["ls-files", "--others", "--exclude-standard", "--", ".", ...excludes])
-    .out.split("\n")
-    .filter(Boolean);
-  const untrackedHashes = untracked.length ? git(cwd, ["hash-object", "--", ...untracked]).out : "";
-  return createHash("sha256")
+  const hash = createHash("sha256")
     .update(status)
     .update("\0")
-    .update(diff.ok ? diff.out : "")
-    .update("\0")
-    .update(untrackedHashes)
-    .digest("hex");
+    .update(diff.ok ? diff.out : "");
+  for (const f of untrackedFiles(cwd, excludes)) {
+    hash.update(`\0${f}\0`);
+    try {
+      hash.update(readFileSync(join(cwd, f)));
+    } catch {
+      /* a nested repository, or a file deleted meanwhile: its name is enough */
+    }
+  }
+  return hash.digest("hex");
 }
 
 const EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
@@ -68,6 +104,7 @@ export interface ReviewDiff {
 /**
  * The change to review: tracked changes vs `base` (default HEAD; the empty tree when the repo has no commit yet)
  * plus the content of untracked files. Text is cut at `maxBytes`.
+ * With a `base` that has moved on (a branch), the change starts where this work forked from it.
  */
 export function diffForReview(cwd: string, opts: { base?: string; ignore?: readonly string[]; maxBytes: number }): ReviewDiff {
   let base = opts.base ?? "HEAD";
@@ -75,10 +112,12 @@ export function diffForReview(cwd: string, opts: { base?: string; ignore?: reado
     if (opts.base) throw new Error(`git: unknown revision '${opts.base}'`);
     base = EMPTY_TREE;
   }
+  const label = base === EMPTY_TREE ? "(empty tree)" : base;
+  if (opts.base) base = git(cwd, ["merge-base", base, "HEAD"]).out.trim() || base;
   const excludes = (opts.ignore ?? []).map((p) => `:(exclude)${p}`);
   const tracked = git(cwd, ["diff", base, "--no-color", "--no-ext-diff", "--", ".", ...excludes]).out;
-  const trackedFiles = git(cwd, ["diff", base, "--name-only", "--", ".", ...excludes]).out.split("\n").filter(Boolean);
-  const untracked = git(cwd, ["ls-files", "--others", "--exclude-standard", "--", ".", ...excludes]).out.split("\n").filter(Boolean);
+  const trackedFiles = gitPaths(cwd, ["diff", base, "--name-only", "-z", "--", ".", ...excludes]);
+  const untracked = untrackedFiles(cwd, excludes);
 
   const parts = [tracked.trimEnd()];
   for (const f of untracked) {
@@ -94,5 +133,5 @@ export function diffForReview(cwd: string, opts: { base?: string; ignore?: reado
   let text = parts.filter(Boolean).join("\n");
   const truncated = Buffer.byteLength(text, "utf8") > opts.maxBytes;
   if (truncated) text = `${Buffer.from(text, "utf8").subarray(0, opts.maxBytes).toString("utf8")}\n[… diff cut at ${Math.round(opts.maxBytes / 1024)} KB]`;
-  return { base: base === EMPTY_TREE ? "(empty tree)" : base, files: [...trackedFiles, ...untracked], text, truncated };
+  return { base: label, files: [...trackedFiles, ...untracked], text, truncated };
 }

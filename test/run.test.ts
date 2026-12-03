@@ -37,6 +37,9 @@ describe("brief helpers", () => {
     expect(ownsFile(["src/**/*.test.ts"], "src/a/b.test.ts")).toBe(true);
     expect(ownsFile(["./src/a.ts"], "src\\a.ts")).toBe(true);
     expect(ownsFile(["src/a.ts"], "src/ab.ts")).toBe(false);
+    expect(ownsFile(["src/**/*.{ts,tsx}"], "src/x/a.tsx")).toBe(true);
+    expect(ownsFile(["{src,test}/api"], "test/api/a.ts")).toBe(true);
+    expect(ownsFile(["app/[id]"], "app/[id]/page.tsx")).toBe(true);
   });
 
   it("finds briefs that own the same files and makes ids usable as names", () => {
@@ -91,7 +94,9 @@ describe("agentcrew run", { timeout: 120_000 }, () => {
 
     // Who did what: the router and lead read only, workers in their own worktrees with the team hooks, the fix to the owner.
     const log = cli.history();
-    expect(log.map((c) => `${c.key}:${c.rule}`)).toEqual([
+    const calls = log.map((c) => `${c.key}:${c.rule}`);
+    calls.splice(2, 2, ...calls.slice(2, 4).sort()); // the two workers run in parallel, in any order
+    expect(calls).toEqual([
       `claude:${ROUTE}`,
       `claude:${PLAN}`,
       "claude-edit:## Brief a:",
@@ -122,6 +127,90 @@ describe("agentcrew run", { timeout: 120_000 }, () => {
     expect(read(root, "team/lessons.md")).toContain("Test the edge you change");
     expect(JSON.parse(read(root, `team/runs/${r.id}.json`))).toMatchObject({ status: "accepted", branch: r.branch });
     expect(r.usage.tokens_out).toBeGreaterThan(0);
+  });
+
+  const brief = (id: string, file = `src/${id}.js`): Brief => ({ id, title: `Add ${id}`, goal: `Write ${file}`, owns: [file], must_not_touch: [], done_means: [`${id} is exported`] });
+  const plan = (...briefs: Brief[]): FakeRule => ({ match: PLAN, answer: { summary: "The plan.", briefs } });
+  const FAILS = ""; // an empty answer is an agent error
+
+  it("never accepts a run whose worker failed, and tells the critic what was asked", async () => {
+    const root = makeProject();
+    const cli = fakeClis();
+    script([plan(brief("a"), brief("b")), { match: "## Brief a:", edit: true, write: { "src/a.js": "1\n" } }, { match: "## Brief b:", edit: true, answer: FAILS }, accept]);
+    const r = await run(root, loadConfig(root), "Add a and b", { ...HOOKS, kind: "feature" });
+    expect(r.briefs.map((b) => b.status)).toEqual(["done", "agent-error"]);
+    expect(r.status).toBe("needs-human");
+    expect(r.error).toContain("the worker of brief b failed");
+    expect(out(root, "log", "-1", "--format=%s", r.branch!).trim()).toBe("WIP: Add a and b");
+    expect(cli.history().filter((c) => c.rule === "## Brief b:")).toHaveLength(2); // one more try
+    const prompt = cli.history().find((c) => c.rule === REVIEW)!.prompt;
+    expect(prompt).toContain("## Request\nAdd a and b");
+    expect(prompt).toContain("- b is exported");
+    expect(prompt).toContain("Check these closely: the worker of brief b failed");
+  });
+
+  it("gives a failed brief its turn in the fix round", async () => {
+    const root = makeProject();
+    fakeClis();
+    script([
+      plan(brief("a"), brief("b")),
+      { match: FIX, edit: true, write: { "src/b.js": "1\n" }, answer: "done" },
+      { match: "## Brief a:", edit: true, write: { "src/a.js": "1\n" } },
+      { match: "## Brief b:", edit: true, answer: FAILS },
+      reject("(request)", { unless_file: "src/b.js" }),
+      accept,
+      scribe,
+    ]);
+    const r = await run(root, loadConfig(root), "Add a and b", { ...HOOKS, kind: "feature" });
+    expect(r.status).toBe("accepted");
+    expect(r.steps.map((s) => s.step)).toContain("fix 1 b");
+  });
+
+  it("reports an error when no worker could do anything", async () => {
+    const root = makeProject();
+    const cli = fakeClis();
+    script([{ match: "## Brief fix:", edit: true, answer: FAILS }]);
+    const r = await run(root, loadConfig(root), "Fix it", { ...HOOKS, kind: "fix" });
+    expect(r).toMatchObject({ status: "error", error: expect.stringContaining("Nothing was done: the worker of brief fix failed") });
+    expect(cli.calls()).toEqual(["claude-edit", "claude-edit"]);
+  });
+
+  it("joins the finished briefs when the budget runs out", async () => {
+    const root = makeProject();
+    writeFileSync(join(root, "crew.config.yaml"), read(root, "crew.config.yaml").replace("parallel: 3", "parallel: 1").replace("timeout_min: 60", "timeout_min: 60\n  max_tokens: 400"));
+    fakeClis(); // 210 tokens per Claude run: the plan and the first worker use up the budget
+    script([plan(brief("a"), brief("b")), { match: "## Brief a:", edit: true, write: { "src/a.js": "1\n" } }]);
+    const r = await run(root, loadConfig(root), "Add a and b", { ...HOOKS, kind: "feature" });
+    expect(r.status).toBe("budget");
+    expect(r.briefs.map((b) => b.status)).toEqual(["done", "skipped"]);
+    expect(r.files).toEqual(["src/a.js"]);
+  });
+
+  it("puts every file in its place whatever the git config, the encoding or the name", async () => {
+    const root = makeProject();
+    writeFileSync(join(root, "latin1.txt"), Buffer.from("caf\xe9 cr\xe8me\n", "latin1"));
+    git(root, "add", "-A");
+    git(root, "commit", "-qm", "latin1");
+    git(root, "config", "diff.noprefix", "true");
+    git(root, "config", "commit.gpgsign", "true");
+    git(root, "config", "gpg.program", "no-such-gpg"); // signing would fail
+    fakeClis();
+    script([plan(brief("a", "src/é.js"), brief("b", "latin1.txt")), { match: "## Brief a:", edit: true, write: { "src/é.js": "1\n" } }, { match: "## Brief b:", edit: true, write: { "latin1.txt": "ascii\n" } }, accept]);
+    const r = await run(root, loadConfig(root), "Add a and b", { ...HOOKS, kind: "feature" });
+    expect(r.error).toBeUndefined();
+    expect(r.status).toBe("accepted");
+    expect(out(root, "diff", "--name-only", "-z", "HEAD", r.branch!).split("\0").filter(Boolean).sort()).toEqual(["latin1.txt", "src/é.js"]);
+    expect(out(root, "show", `${r.branch}:latin1.txt`)).toBe("ascii\n");
+  });
+
+  it("closes the run together with the failures from before it", async () => {
+    const root = makeProject();
+    const cli = fakeClis();
+    writeFileSync(join(root, "team/failures.jsonl"), `${JSON.stringify({ ts: new Date(Date.now() - 3_600_000).toISOString(), harness: "codex", command: "npm run earlier", detection: "exit-code", output_tail: "x" })}\n`);
+    script([{ match: "## Brief fix:", edit: true, write: { "fix.js": "ok\n" } }, accept, scribe]);
+    const r = await run(root, loadConfig(root), "Fix it", { ...HOOKS, kind: "fix" });
+    expect(r.close?.status).toBe("applied");
+    expect(cli.history().at(-1)!.prompt).toContain("npm run earlier");
   });
 
   it("sends a small fix to one worker without a lead, in place", async () => {

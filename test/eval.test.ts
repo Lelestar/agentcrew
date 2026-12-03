@@ -1,11 +1,12 @@
-import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { spawn, spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { appendScoreboardRow, humanCorrections, isoWeek, lessonChurn, runEval } from "../src/commands/eval.js";
 import { detectSetup, init } from "../src/commands/init.js";
 import { loadConfig } from "../src/core/config.js";
 import { parseGoldenTask } from "../src/core/golden.js";
+import { createTeamWorktree, removeTeamWorktree } from "../src/core/worktree.js";
 import { answer, cleanHarnessEnv, fakeClis, git, makeProject, tempDir } from "./helpers.js";
 
 const read = (root: string, p: string) => readFileSync(join(root, p), "utf8");
@@ -179,6 +180,7 @@ describe("agentcrew eval", { timeout: 60_000 }, () => {
     let run = await runEval(root, loadConfig(root), { keep: true, now, hooksCommand: "node x.js" });
     expect(run.tasks[0]!.score).toBe(0);
     expect(existsSync(join(run.tasks[0]!.worktree!, "work.js"))).toBe(true);
+    rmSync(dirname(run.tasks[0]!.worktree!), { recursive: true, force: true, maxRetries: 3 });
 
     writeFileSync(join(root, "crew.config.yaml"), `${read(root, "crew.config.yaml").replace(/^headless:\n {2}setup: .*$/m, 'headless:\n  setup: [\'node -e "process.exit(4)"\']')}`);
     run = await runEval(root, loadConfig(root), { now, hooksCommand: "node x.js" });
@@ -186,6 +188,38 @@ describe("agentcrew eval", { timeout: 60_000 }, () => {
     expect(run.tasks[0]).toMatchObject({ status: "setup-error" });
     expect(run.tasks[0]!.error).toContain("exit code 4");
     expect(readdirSync(join(root, "evals/results"))).toHaveLength(2);
+  });
+
+  it("saves the report after every task", async () => {
+    const root = projectWithTask();
+    writeFileSync(join(root, "evals/golden/second.md"), TASK);
+    fakeClis();
+    const saved: number[] = [];
+    await runEval(root, loadConfig(root), {
+      hooksCommand: "node x.js",
+      onProgress: (l) => {
+        if (!l.startsWith("[2/2]")) return;
+        const dir = join(root, "evals/results");
+        for (const f of readdirSync(dir).filter((x) => x.endsWith(".json"))) saved.push(JSON.parse(readFileSync(join(dir, f), "utf8")).tasks.length);
+      },
+    });
+    expect(saved).toEqual([1]);
+    expect(readdirSync(join(root, "evals/results"))).toHaveLength(1);
+  });
+
+  it("survives a program still running in the worktree", async () => {
+    const root = makeProject();
+    const wt = createTeamWorktree(root, loadConfig(root), { hooksCommand: "node x.js", purpose: "eval" });
+    const child = spawn(process.execPath, ["-e", "console.log(1); setTimeout(() => {}, 30000)"], { cwd: wt.dir, stdio: ["ignore", "pipe", "ignore"] });
+    await new Promise((r) => child.stdout.once("data", r));
+    const left = removeTeamWorktree(root, wt); // Windows cannot delete the folder: reported, not thrown
+    expect(left).toBe(process.platform === "win32" ? dirname(wt.dir) : undefined);
+    expect(spawnSync("git", ["worktree", "list"], { cwd: root, encoding: "utf8" }).stdout.trim().split("\n")).toHaveLength(1);
+    await new Promise((r) => {
+      child.once("exit", r);
+      child.kill();
+    });
+    rmSync(dirname(wt.dir), { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
 
   it("refuses unknown tasks and projects without tasks", async () => {

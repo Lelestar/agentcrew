@@ -30,12 +30,13 @@ agentcrew run "…" --harness codex             # lead on Codex
    - what **done means**.
 
    A small fix skips the lead: one worker gets the request as its brief.
-4. **Workers.** Each worker gets its own worktree and a fresh context, and runs with the team hooks: lessons, guardrails, proofs before "done". Up to `roles.worker.parallel` run at once. Changes a worker makes outside the files it owns are taken out and handed to the lead.
+4. **Workers.** Each worker gets its own worktree and a fresh context, and runs with the team hooks: lessons, guardrails, proofs before "done". Up to `roles.worker.parallel` run at once. Changes a worker makes outside the files it owns are taken out and handed to the lead. A worker that fails gets a second try.
 5. **Join.** The workers' commits are applied one after the other. If one does not apply, or a worker needed files it did not own, the lead integrates by hand, editing as few files as its contract allows.
-6. **Critic.** `agentcrew review` runs the proofs, then has the other provider review the combined change.
+6. **Critic.** `agentcrew review` runs the proofs, then has the other provider check the combined change against the request and the briefs.
    - On REJECT, each numbered fix goes to the worker that owns the file. The rest (failing proofs, files nobody owns) goes to the lead.
+   - A brief whose worker failed gets a turn in the fix round. If it is still unfinished, the run is handed to you even after an ACCEPT.
    - After `loops.fix_rounds` rounds, the run stops and hands over to you.
-7. **Scribe.** `agentcrew close` turns this run's failures and the critic's lessons into team lessons (`run.close`).
+7. **Scribe.** `agentcrew close` turns the failures since the last close and the critic's lessons into team lessons (`run.close`).
 
 ## The result
 

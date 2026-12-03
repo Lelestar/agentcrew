@@ -5,12 +5,14 @@
 ```sh
 agentcrew review                     # reviewer from roles.critic.harness (default: the other provider)
 agentcrew review --via claude-code   # force a reviewer
-agentcrew review --base main         # everything since main, not only uncommitted work
+agentcrew review --task "Add a --json flag, with a test"   # also check that nothing is missing
+agentcrew review --file brief.md     # the same, from a brief
+agentcrew review --base main         # everything since the branch left main, not only uncommitted work
 agentcrew review --json              # machine-readable report
 ```
 
 1. It runs the proof commands. A red proof is a REJECT, and no model is called.
-2. It sends the diff, the critic prompt and the active lessons to the reviewer CLI, headless and read-only (`claude -p` or `codex exec -s read-only`).
+2. It sends the diff, the request if you gave one, the critic prompt and the active lessons to the reviewer CLI, headless and read-only (`claude -p` or `codex exec -s read-only`).
 3. It prints ACCEPT or REJECT, with numbered fixes (`file:line`) and a LESSON on REJECT, and appends the verdict to `team/reviews.jsonl`.
 
 Exit code: 0 ACCEPT, 1 REJECT, 2 the review could not run (CLI missing, not logged in, timeout). On exit 2 nothing is recorded.
@@ -28,7 +30,7 @@ agentcrew close              # since the last close (default: the last 7 days)
 agentcrew close --dry-run    # show the result, write nothing
 ```
 
-It reads the failed commands and reviewer lessons since the last close. It asks the scribe role for at most `memory.max_new_per_run` new lessons, and to retire duplicates. Then it writes `team/lessons.md` and a `team/changelog.md` line with the command to revert.
+It reads the failed commands and reviewer lessons since the last close. With a later `--since`, the entries it skips stay for the next close. It asks the scribe role for at most `memory.max_new_per_run` new lessons, and to retire duplicates. Then it writes `team/lessons.md` and a `team/changelog.md` line with the command to revert.
 
 Lessons apply to the next sessions straight away, but nothing is committed: check `git diff team/` and revert what you do not want.
 

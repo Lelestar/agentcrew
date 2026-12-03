@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parse as parseToml } from "smol-toml";
 import { describe, expect, it } from "vitest";
@@ -91,6 +91,20 @@ describe("init + sync", () => {
     expect(read(root, ".claude/agents/scribe.md")).toBe("edited by hand");
   });
 
+  it("keeps a file of yours that sits where a generated one should go, unless forced", () => {
+    const root = tempDir();
+    mkdirSync(join(root, ".claude/agents"), { recursive: true });
+    writeFileSync(join(root, ".claude/agents/critic.md"), "my own critic");
+    init(root);
+    for (let i = 0; i < 2; i++) {
+      // the second sync must not take it for a generated file
+      expect(sync(root)).toContainEqual({ path: ".claude/agents/critic.md", kind: "conflict" });
+      expect(read(root, ".claude/agents/critic.md")).toBe("my own critic");
+    }
+    const forced = computeChanges(root, planAll(root, loadConfig(root)), { force: true });
+    expect(forced.map((c) => [c.path, c.kind])).toEqual([[".claude/agents/critic.md", "update"]]);
+  });
+
   it("only generates the enabled harnesses", () => {
     const root = makeProject();
     writeFileSync(join(root, "crew.config.yaml"), "version: 1\nharnesses: [codex]\nlead_harness: codex\n");
@@ -167,6 +181,15 @@ describe("hooks end to end", () => {
     writeFileSync(join(root, "feature.txt"), "v1");
     expect((await hook(root, "stop", "claude-code")).stdout).toBe("");
     writeFileSync(join(root, "fail.flag"), ""); // would fail, but it is a new change → must re-run
+    expect(JSON.parse((await hook(root, "stop", "claude-code")).stdout).decision).toBe("block");
+  }, 60_000);
+
+  it("re-runs the proofs when an untracked file with an accent changes", async () => {
+    const root = makeProject();
+    writeFileSync(join(root, "package.json"), JSON.stringify({ scripts: { test: "node -e \"process.exit(require('fs').readFileSync('été.txt','utf8') === 'bad' ? 1 : 0)\"" } }));
+    writeFileSync(join(root, "été.txt"), "good");
+    expect((await hook(root, "stop", "claude-code")).stdout).toBe("");
+    writeFileSync(join(root, "été.txt"), "bad");
     expect(JSON.parse((await hook(root, "stop", "claude-code")).stdout).decision).toBe("block");
   }, 60_000);
 

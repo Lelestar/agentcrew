@@ -23,7 +23,7 @@ evals/golden/           golden tasks: the team's exam, which agents may not edit
 | Skills | `.claude/skills/` | `.agents/skills/` |
 | Hooks | `.claude/settings.json` | `.codex/hooks.json` |
 
-The regions agentcrew manages are marked. The rest of `AGENTS.md`, `CLAUDE.md` and the settings files stays yours, including your own hooks. Files that are no longer generated are deleted, unless you edited them by hand. `agentcrew sync --check` exits 1 when something is out of date, which is useful in CI.
+The regions agentcrew manages are marked. The rest of `AGENTS.md`, `CLAUDE.md` and the settings files stays yours, including your own hooks. A file of yours that sits where a generated one should go (say, your own `.claude/agents/critic.md`) is kept and reported; `agentcrew sync --force` replaces it. Files that are no longer generated are deleted, unless you edited them by hand. `agentcrew sync --check` exits 1 when something is out of date, which is useful in CI.
 
 Commit the generated files. Do not commit `.crew/.state/` and `.claude/worktrees/`: `init` adds them to `.gitignore`.
 

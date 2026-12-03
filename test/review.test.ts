@@ -9,7 +9,8 @@ import { loadConfig, parseConfig } from "../src/core/config.js";
 import { extractJson } from "../src/core/headless.js";
 import { editLessons, parseLessons, readJsonl, type ReviewEntry } from "../src/core/memory.js";
 import { runHook } from "../src/hooks/run.js";
-import { answer, cleanHarnessEnv, fakeClis, makeProject, sync, tempDir } from "./helpers.js";
+import { diffForReview, statusEntries } from "../src/core/git.js";
+import { answer, cleanHarnessEnv, fakeClis, git, makeProject, sync, tempDir } from "./helpers.js";
 
 const read = (root: string, p: string) => readFileSync(join(root, p), "utf8");
 const NO_HARNESS_ENV = {}; // as if run from a plain terminal
@@ -46,6 +47,37 @@ describe("extractJson", () => {
     ['Here you go:\n```json\n{"a":1}\n```', { a: 1 }],
     ['Verdict below.\n{"a": {"b": 2}}\nThanks', { a: { b: 2 } }],
   ])("%s", (text, expected) => expect(extractJson(text)).toEqual(expected));
+});
+
+describe("the change to review", () => {
+  it("includes new files whose name git would escape", () => {
+    const root = makeProject();
+    writeFileSync(join(root, "été.js"), "content of the new file\n");
+    const d = diffForReview(root, { maxBytes: 100_000 });
+    expect(d.files).toEqual(["été.js"]);
+    expect(d.text).toContain("+content of the new file");
+  });
+
+  it("starts where the branch forked, not at the tip of a base that moved on", () => {
+    const root = makeProject();
+    git(root, "branch", "base");
+    writeFileSync(join(root, "feature.js"), "1\n");
+    git(root, "add", "-A");
+    git(root, "commit", "-qm", "feature");
+    git(root, "checkout", "-q", "-b", "feature", "HEAD");
+    git(root, "checkout", "-q", "base");
+    writeFileSync(join(root, "other.js"), "something else entirely\n");
+    git(root, "add", "-A");
+    git(root, "commit", "-qm", "someone else's work");
+    git(root, "checkout", "-q", "feature");
+    expect(diffForReview(root, { base: "base", maxBytes: 100_000 })).toMatchObject({ base: "base", files: ["feature.js"] });
+  });
+
+  it("reads renames and odd names from git status", () => {
+    const root = makeProject();
+    git(root, "mv", "package.json", "my package é.json");
+    expect(statusEntries(root)).toEqual([{ code: "R ", paths: ["my package é.json", "package.json"] }]);
+  });
 });
 
 describe("agentcrew review", { timeout: 60_000 }, () => {
@@ -94,6 +126,17 @@ describe("agentcrew review", { timeout: 60_000 }, () => {
 
     const [entry] = readJsonl<ReviewEntry>(join(root, "team/reviews.jsonl"));
     expect(entry).toMatchObject({ reviewer: "codex", verdict: "REJECT", issues: 1, lessons_relevant: ["Validate inputs at the boundary"] });
+  });
+
+  it("gives the reviewer the request to check the change against", async () => {
+    const root = makeProject();
+    const cli = fakeClis();
+    writeFileSync(join(root, "a.txt"), "x\n");
+    answer({ verdict: "ACCEPT", summary: "fine", issues: [], lesson: null, lessons_relevant: [] });
+    await review(root, loadConfig(root), { env: NO_HARNESS_ENV, request: "Add a.txt and b.txt" });
+    expect(cli.prompt("codex")).toContain("## Request\nAdd a.txt and b.txt");
+    await review(root, loadConfig(root), { env: NO_HARNESS_ENV });
+    expect(cli.prompt("codex")).toContain("The request behind this change was not given");
   });
 
   it("asks Claude Code from a Codex session, read-only tools", async () => {
@@ -191,6 +234,18 @@ describe("agentcrew close", { timeout: 60_000 }, () => {
 
     // The same inputs are not processed twice.
     expect((await close(root, cfg, { env: NO_HARNESS_ENV })).status).toBe("nothing");
+  });
+});
+
+describe("agentcrew close --since", { timeout: 60_000 }, () => {
+  it("leaves the entries it skipped to the next close", async () => {
+    const root = makeProject();
+    fakeClis();
+    const ts = new Date(Date.now() - 3_600_000).toISOString();
+    writeFileSync(join(root, "team/failures.jsonl"), `${JSON.stringify({ ts, harness: "codex", command: "npm run nope", detection: "exit-code", output_tail: "x" })}\n`);
+    const cfg = loadConfig(root);
+    expect((await close(root, cfg, { env: NO_HARNESS_ENV, since: new Date(Date.now() - 60_000).toISOString() })).status).toBe("nothing");
+    expect((await close(root, cfg, { env: NO_HARNESS_ENV, dryRun: true })).inputs.failures).toBe(1);
   });
 });
 

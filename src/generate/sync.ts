@@ -6,7 +6,7 @@ import type { PlannedFile } from "../adapters/types.js";
 import type { Config } from "../core/config.js";
 import { normalizeEol, readText, writeText } from "../core/fsutil.js";
 import { CREW_DIR, loadTeam } from "../core/roles.js";
-import { agentsMdBlock, upsertManagedBlock } from "./common.js";
+import { agentsMdBlock, GENERATED_NOTE, upsertManagedBlock } from "./common.js";
 
 export const MANIFEST = `${CREW_DIR}/generated.json`;
 
@@ -17,7 +17,8 @@ interface Manifest {
 
 const sha = (s: string) => createHash("sha256").update(normalizeEol(s)).digest("hex");
 
-export type ChangeKind = "create" | "update" | "delete" | "keep-modified";
+/** conflict = a file of yours sits where a generated one should go: kept unless forced. */
+export type ChangeKind = "create" | "update" | "delete" | "keep-modified" | "conflict";
 export interface Change {
   path: string;
   kind: ChangeKind;
@@ -50,15 +51,21 @@ function readManifest(root: string): Manifest {
   }
 }
 
-/** Diff between the plan and the disk. Owned files that are no longer planned are deleted unless edited by hand. */
-export function computeChanges(root: string, planned: PlannedFile[]): Change[] {
+/**
+ * Diff between the plan and the disk. Owned files that are no longer planned are deleted unless edited by hand.
+ * A file agentcrew did not write (not in the manifest, no generated header) is a conflict, or an update with `force`.
+ */
+export function computeChanges(root: string, planned: PlannedFile[], opts: { force?: boolean } = {}): Change[] {
   const changes: Change[] = [];
   const manifest = readManifest(root);
   const plannedPaths = new Set(planned.map((f) => f.path));
   for (const f of planned) {
     const current = readText(join(root, f.path));
     if (current === undefined) changes.push({ path: f.path, kind: "create", content: f.content });
-    else if (normalizeEol(current) !== normalizeEol(f.content)) changes.push({ path: f.path, kind: "update", content: f.content });
+    else if (normalizeEol(current) !== normalizeEol(f.content)) {
+      const theirs = f.ownership === "owned" && !(f.path in manifest.files) && !current.includes(GENERATED_NOTE);
+      changes.push(theirs && !opts.force ? { path: f.path, kind: "conflict" } : { path: f.path, kind: "update", content: f.content });
+    }
   }
   for (const [path, hash] of Object.entries(manifest.files)) {
     if (plannedPaths.has(path)) continue;
@@ -75,7 +82,8 @@ export function applyChanges(root: string, planned: PlannedFile[], changes: Chan
     else if (c.kind === "delete" && existsSync(join(root, c.path))) rmSync(join(root, c.path));
   }
   const manifest: Manifest = { generator: "agentcrew", files: {} };
-  for (const f of planned.filter((p) => p.ownership === "owned").sort((a, b) => a.path.localeCompare(b.path))) {
+  const conflicts = new Set(changes.filter((c) => c.kind === "conflict").map((c) => c.path));
+  for (const f of planned.filter((p) => p.ownership === "owned" && !conflicts.has(p.path)).sort((a, b) => a.path.localeCompare(b.path))) {
     manifest.files[f.path] = sha(f.content);
   }
   const text = `${JSON.stringify(manifest, null, 2)}\n`;

@@ -1,6 +1,7 @@
 /**
  * Minimal glob matcher, gitignore-flavoured:
  *  - `**` any number of path segments, `*` anything but '/', `?` one char but '/'
+ *  - `{a,b}` either alternative; brackets are literal, so Next.js folders like `app/[id]` work as written
  *  - a pattern without '/' also matches the basename at any depth (".env*" matches "app/.env.local")
  * Paths are forward-slash, relative to the project root.
  */
@@ -29,7 +30,19 @@ export function globToRegExp(pattern: string): RegExp {
   return new RegExp(`^${re}$`);
 }
 
+/** "src/*.{ts,tsx}" → ["src/*.ts", "src/*.tsx"]. Braces without a comma stay literal. */
+export function expandBraces(pattern: string): string[] {
+  // The innermost group first, so nested braces expand too.
+  const m = /\{([^{}]*,[^{}]*)\}/.exec(pattern);
+  if (!m) return [pattern];
+  const before = pattern.slice(0, m.index);
+  const after = pattern.slice(m.index + m[0].length);
+  return [...new Set(m[1]!.split(",").flatMap((alt) => expandBraces(`${before}${alt}${after}`)))];
+}
+
 export function matchesGlob(path: string, pattern: string): boolean {
+  const alternatives = expandBraces(pattern);
+  if (alternatives.length > 1) return alternatives.some((a) => matchesGlob(path, a));
   const p = path.replace(/^\.\//, "");
   if (globToRegExp(pattern).test(p)) return true;
   if (!pattern.includes("/")) {

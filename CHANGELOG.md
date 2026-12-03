@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.5.2
+
+Runs that claimed too much:
+
+- The critic now gets what was asked: the request and every brief's "done means". In `run` this is automatic; by hand, use `agentcrew review --task "<request>"` or `--file <brief.md>`. Run `agentcrew sync` to update the critic subagents.
+- `run` no longer ends as accepted when a worker failed. A failed worker gets a second try, then a turn in the fix round; if its brief is still unfinished, the run is handed to you. When no worker could do anything, the run reports an error.
+- `run` puts files in the right folder with `diff.noprefix` in your git config, and works with commit signing on and with files that are not UTF-8.
+- Briefs may own `src/**/*.{ts,tsx}` and folders like `app/[id]`. Workers' changes there used to be taken out. `guardrails.protected_paths` understands braces too.
+
+Lost data:
+
+- `sync` keeps a file of yours that sits where a generated one should go, and says so (exit code 1). `sync --force` replaces it.
+- New files with accents in their name are part of reviews, and changing them re-runs the proofs.
+- `eval` saves its report after every task. A program still running in a worktree no longer makes `eval` or `run` fail on Windows.
+- When `run` hits its budget, the briefs already finished are on the WIP branch.
+- The scribe pass after a `run`, or with `close --since`, no longer hides earlier failures from the next `close`.
+
+Also: `review --base <branch>` starts where your work forked, so newer commits on that branch are left out.
+
 ## 0.5.1
 
 - A tuning proposal can no longer change the grader's prompt, the hooks (except how many lessons they inject) or the `headless` section, so it can never widen the sandbox or turn off a safety net. `tune` refuses to re-test a proposal that is already applied.

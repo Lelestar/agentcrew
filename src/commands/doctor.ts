@@ -33,7 +33,10 @@ export function doctor(root: string): Check[] {
   if (cfg.proof.length === 0) checks.push({ status: "warn", label: "no proof commands", detail: "the Stop hook has nothing to verify (crew.config.yaml → proof)" });
 
   try {
-    const changes = computeChanges(root, planAll(root, cfg)).filter((c) => c.kind !== "keep-modified");
+    const all = computeChanges(root, planAll(root, cfg));
+    const conflicts = all.filter((c) => c.kind === "conflict").map((c) => c.path);
+    if (conflicts.length) checks.push({ status: "warn", label: "your own files are in the way of generated ones", detail: `${conflicts.join(", ")}: rename them, or let 'agentcrew sync --force' replace them` });
+    const changes = all.filter((c) => c.kind !== "keep-modified" && c.kind !== "conflict");
     checks.push(
       changes.length
         ? { status: "warn", label: "generated files out of date", detail: `${changes.length} file(s) differ — run 'agentcrew sync'` }

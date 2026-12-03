@@ -24,11 +24,14 @@ const HELP = `agentcrew ${VERSION} — define an agent team once, run it in Clau
 
 Usage:
   agentcrew init                 Scaffold crew.config.yaml, .crew/, team/ and evals/ (never overwrites)
-  agentcrew sync [--check]       Generate native files for each harness (--check: exit 1 if out of date)
+  agentcrew sync [--check] [--force]
+                                 Generate native files for each harness (--check: exit 1 if out of date;
+                                 --force: also replace files of yours that are in the way)
   agentcrew doctor               Check the environment and the generated files
-  agentcrew review [--via <harness>] [--base <ref>] [--skip-proof] [--json]
+  agentcrew review [--task "<request>" | --file <brief.md>] [--via <harness>] [--base <ref>] [--skip-proof] [--json]
                                  Cross-model review of the uncommitted changes: runs the proofs, then asks
-                                 the other provider for ACCEPT or REJECT (exit 0 / 1; 2 = could not review)
+                                 the other provider for ACCEPT or REJECT (exit 0 / 1; 2 = could not review).
+                                 With the request or brief, it also checks that nothing is missing
   agentcrew close [--since <date>] [--dry-run] [--via <harness>]
                                  Scribe pass: turns recent failures and reviewer lessons into team lessons
   agentcrew lessons list         Active lessons, with when a review last found them relevant
@@ -84,6 +87,7 @@ async function main(argv: string[]): Promise<number> {
       keep: { type: "boolean" },
       list: { type: "boolean" },
       runner: { type: "boolean" },
+      task: { type: "string" },
       file: { type: "string" },
       kind: { type: "string" },
       plan: { type: "boolean" },
@@ -121,20 +125,27 @@ async function main(argv: string[]): Promise<number> {
       const root = projectRoot(cwd);
       const cfg = loadConfig(root);
       const planned = planAll(root, cfg);
-      const changes = computeChanges(root, planned);
-      const symbol = { create: "+", update: "~", delete: "-", "keep-modified": "!" } as const;
-      for (const c of changes) {
-        const note = c.kind === "keep-modified" ? " (no longer generated but edited by hand — kept, delete it yourself)" : "";
-        console.log(`  ${symbol[c.kind]} ${c.path}${note}`);
-      }
-      const pending = changes.filter((c) => c.kind !== "keep-modified");
+      const changes = computeChanges(root, planned, { force: values.force });
+      const symbol = { create: "+", update: "~", delete: "-", "keep-modified": "!", conflict: "!" } as const;
+      const notes: Partial<Record<(typeof changes)[number]["kind"], string>> = {
+        "keep-modified": " (no longer generated but edited by hand — kept, delete it yourself)",
+        conflict: " (yours, not written by agentcrew — kept)",
+      };
+      for (const c of changes) console.log(`  ${symbol[c.kind]} ${c.path}${notes[c.kind] ?? ""}`);
+      const pending = changes.filter((c) => c.kind !== "keep-modified" && c.kind !== "conflict");
+      const conflicts = changes.filter((c) => c.kind === "conflict").length;
+      const inTheWay = `${conflicts} generated file(s) not written: yours are in the way. Rename them, or replace them with 'agentcrew sync --force'.`;
       if (values.check) {
-        console.log(pending.length ? `\n${pending.length} file(s) out of date. Run 'agentcrew sync'.` : "Up to date.");
-        return pending.length ? 1 : 0;
+        if (pending.length) console.log(`\n${pending.length} file(s) out of date. Run 'agentcrew sync'.`);
+        if (conflicts) console.log(`\n${inTheWay}`);
+        if (!pending.length && !conflicts) console.log("Up to date.");
+        return pending.length || conflicts ? 1 : 0;
       }
       applyChanges(root, planned, changes);
-      console.log(pending.length ? `\nSynced ${pending.length} file(s) for ${cfg.harnesses.join(", ")}.` : "Already up to date.");
-      return 0;
+      if (pending.length) console.log(`\nSynced ${pending.length} file(s) for ${cfg.harnesses.join(", ")}.`);
+      else if (!conflicts) console.log("Already up to date.");
+      if (conflicts) console.log(`\n${inTheWay}`);
+      return conflicts ? 1 : 0;
     }
     case "doctor": {
       const root = findProjectRoot(cwd) ?? cwd;
@@ -146,7 +157,8 @@ async function main(argv: string[]): Promise<number> {
     case "review": {
       const root = projectRoot(cwd);
       const cfg = loadConfig(root);
-      const r = await review(root, cfg, { via: values.via, base: values.base, skipProof: values["skip-proof"] });
+      const request = values.file ? readFileSync(resolve(cwd, values.file), "utf8") : values.task;
+      const r = await review(root, cfg, { via: values.via, base: values.base, skipProof: values["skip-proof"], request });
       console.log(values.json ? JSON.stringify(r, null, 2) : formatReview(r, cfg, (h) => ADAPTERS[h].displayName));
       return { ACCEPT: 0, NOTHING: 0, REJECT: 1, ERROR: 2 }[r.verdict];
     }

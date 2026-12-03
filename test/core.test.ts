@@ -60,6 +60,10 @@ describe("glob", () => {
     ["team/lessons.md", "team/scoreboard.md", false],
     ["src/a/b/c.test.ts", "src/**/*.test.ts", true],
     ["src/c.test.ts", "src/**/*.test.ts", true],
+    ["src/a/b.tsx", "src/**/*.{ts,tsx}", true],
+    ["src/a/b.css", "src/**/*.{ts,tsx}", false],
+    ["app/[id]/page.tsx", "app/[id]/*.tsx", true],
+    ["app/i/page.tsx", "app/[id]/*.tsx", false],
   ])("%s vs %s → %s", (path, pattern, expected) => {
     expect(matchesGlob(path, pattern)).toBe(expected);
   });

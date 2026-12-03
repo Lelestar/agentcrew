@@ -68,7 +68,7 @@ export function createTeamWorktree(root: string, cfg: Config, opts: { base?: str
     wcfg.hooks.command = opts.hooksCommand;
     delete wcfg.hooks.command_windows;
     const planned = planAll(dir, wcfg);
-    applyChanges(dir, planned, computeChanges(dir, planned));
+    applyChanges(dir, planned, computeChanges(dir, planned, { force: true }));
     return wt;
   } catch (e) {
     removeTeamWorktree(root, wt);
@@ -116,13 +116,23 @@ export function derivedWorktrees(root: string, wt: TeamWorktree): { path: string
   return out;
 }
 
-/** Removes the worktree and the ones derived from it. A branch checked out in `wt` itself is kept. */
-export function removeTeamWorktree(root: string, wt: TeamWorktree): void {
+/**
+ * Removes the worktree and the ones derived from it. A branch checked out in `wt` itself is kept.
+ * Never throws: a run's result must not be lost because a program an agent left running still uses the folder
+ * (Windows refuses to delete it then). Returns the folder that could not be deleted, if any.
+ */
+export function removeTeamWorktree(root: string, wt: TeamWorktree): string | undefined {
   for (const d of derivedWorktrees(root, wt)) {
     git(root, ["worktree", "remove", "--force", d.path]);
     if (d.branch) git(root, ["branch", "-D", d.branch]);
   }
   git(root, ["worktree", "remove", "--force", wt.dir]);
-  rmSync(dirname(wt.dir), { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  let left: string | undefined;
+  try {
+    rmSync(dirname(wt.dir), { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  } catch {
+    left = dirname(wt.dir);
+  }
   git(root, ["worktree", "prune"]);
+  return left;
 }

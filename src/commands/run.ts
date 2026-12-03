@@ -3,8 +3,8 @@ import { dirname, join } from "node:path";
 import { z } from "zod";
 import type { Usage } from "../adapters/types.js";
 import { type Config, ConfigError, findConfigFile, HARNESS_IDS, type HarnessId, resolveRoleHarness, roleMode } from "../core/config.js";
-import { git, requireGitRepo } from "../core/git.js";
-import { matchesGlob } from "../core/glob.js";
+import { git, gitPaths, requireGitRepo, statusEntries, untrackedFiles } from "../core/git.js";
+import { expandBraces, matchesGlob } from "../core/glob.js";
 import { type HeadlessOutcome, headlessEdit, roleModel, runAgent, runHeadless, selfCommand } from "../core/headless.js";
 import { readLessons, recentLessons } from "../core/memory.js";
 import { formatProofFailure, runProofs } from "../core/proof.js";
@@ -170,14 +170,15 @@ export function addUsage(total: Usage, u: Usage | undefined): void {
   if (u.cost_usd !== undefined) total.cost_usd = Math.round(((total.cost_usd ?? 0) + u.cost_usd) * 10_000) / 10_000;
 }
 
+const isGlob = (p: string) => /[*?]/.test(p);
+const ownedPatterns = (owns: readonly string[]) => owns.flatMap((raw) => expandBraces(raw.replace(/\\/g, "/").replace(/^\.\//, "")));
+
 /** Whether `file` falls under one of a brief's `owns` entries (glob, file or folder). */
 export function ownsFile(owns: readonly string[], file: string): boolean {
   const f = file.replace(/\\/g, "/").replace(/^\.\//, "");
-  return owns.some((raw) => {
-    const p = raw.replace(/\\/g, "/").replace(/^\.\//, "");
-    if (p.endsWith("/")) return f.startsWith(p);
-    if (!/[*?[{]/.test(p)) return f === p || f.startsWith(`${p}/`);
-    return matchesGlob(f, p);
+  return ownedPatterns(owns).some((p) => {
+    if (isGlob(p)) return matchesGlob(f, p.endsWith("/") ? `${p}**` : p);
+    return f === p || f.startsWith(p.endsWith("/") ? p : `${p}/`);
   });
 }
 
@@ -188,7 +189,7 @@ export function overlappingBriefs(briefs: readonly Brief[]): [string, string][] 
     for (let j = i + 1; j < briefs.length; j++) {
       const a = briefs[i]!;
       const b = briefs[j]!;
-      const literal = (x: Brief, y: Brief) => x.owns.some((p) => !/[*?[{]/.test(p) && ownsFile(y.owns, p));
+      const literal = (x: Brief, y: Brief) => ownedPatterns(x.owns).some((p) => !isGlob(p) && ownsFile(y.owns, p));
       if (literal(a, b) || literal(b, a)) out.push([a.id, b.id]);
     }
   }
@@ -345,6 +346,8 @@ class Graph {
   private readonly lessons: string[];
   /** What each worker changed outside its files, before it was taken out (for the lead). */
   private readonly droppedDiffs = new Map<string, string>();
+  /** Work an agent did not finish, by brief id ("" = the lead). While any is left, the run cannot end as accepted. */
+  private readonly unfinished = new Map<string, string>();
   readonly dir: string;
   readonly base: string;
 
@@ -479,13 +482,15 @@ class Graph {
     // 4. Workers, in parallel, each in its own worktree (a small fix works in place).
     const results = await this.runWorkers(briefs, kind === "fix");
     this.report.briefs = results;
-    if (this.budgetStop()) return;
-
-    // 5. Join, then the lead integrates what did not apply cleanly.
-    if (kind === "feature") {
-      await this.join(results);
-      if (this.budgetStop()) return;
+    for (const r of results) if (r.status === "agent-error") this.unfinished.set(r.id, `the worker of brief ${r.id} failed (${clip((r.error ?? "").replace(/\s+/g, " ").trim(), 300)})`);
+    if (results.every((r) => r.status === "agent-error" && !r.files.length && !r.dropped.length)) {
+      if (this.stopped()) return;
+      return this.fail(`Nothing was done: ${[...this.unfinished.values()].join("; ")}.`);
     }
+
+    // 5. Join, then the lead integrates what did not apply cleanly. Out of budget, the finished briefs are still joined.
+    if (kind === "feature") await this.join(results);
+    if (this.budgetStop()) return;
 
     // 6. Critic on the other provider; REJECT → the owners fix, at most loops.fix_rounds rounds, then the human.
     await this.reviewLoop(briefs);
@@ -533,7 +538,10 @@ class Graph {
         return { ...result, status: "agent-error", error: (e as Error).message };
       }
     }
-    const out = await this.work(worker, `worker ${brief.id}`, dir, workerPrompt(this.prompt(worker), brief, this.ctx.task));
+    const prompt = workerPrompt(this.prompt(worker), brief, this.ctx.task);
+    let out = await this.work(worker, `worker ${brief.id}`, dir, prompt);
+    // A CLI can fail for a passing reason (network, rate limit): one more try, which continues from what is there.
+    if (!out.ok && !this.ctx.budget.exhausted(this.report.usage)) out = await this.work(worker, `worker ${brief.id} (second try)`, dir, prompt);
     if (out.ok) result.report = clip(out.value, 4000);
     else Object.assign(result, { status: "agent-error", error: out.error });
 
@@ -567,8 +575,20 @@ class Graph {
     if (this.stopped()) return;
     const lead = roleName(this.cfg, "lead");
     const maxFiles = lead ? this.cfg.roles[lead]?.max_files : undefined;
-    await this.work(lead, "integrate", this.dir, integratePrompt(this.prompt(lead), this.ctx.task, { maxFiles, conflicts, dropped }));
+    const out = await this.work(lead, "integrate", this.dir, integratePrompt(this.prompt(lead), this.ctx.task, { maxFiles, conflicts, dropped }));
+    if (!out.ok) this.unfinished.set("", "the lead failed while integrating the briefs");
     commitAll(this.dir, this.cfg, "integration");
+  }
+
+  /** What the critic checks the change against: the request, the briefs' "done means", and who did not finish. */
+  private reviewRequest(): string {
+    const out = [this.ctx.task.trim()];
+    for (const b of this.report.plan?.briefs ?? []) {
+      out.push("", `### Part ${b.id}: ${b.title}`, b.goal, `Files: ${b.owns.join(", ")}`, "Done means:", ...b.done_means.map((d) => `- ${d}`));
+    }
+    if (this.report.plan) out.push("", "The lead may have changed a few other files to bring the parts together.");
+    if (this.unfinished.size) out.push("", `Check these closely: ${[...this.unfinished.values()].join("; ")}.`);
+    return out.join("\n");
   }
 
   private async reviewLoop(briefs: Brief[]): Promise<void> {
@@ -581,7 +601,7 @@ class Graph {
     for (let round = 1; ; round++) {
       if (this.stopped()) return;
       this.progress(`review ${round}: ${critic}…`);
-      const r = await review(this.dir, cfg, { via: critic, base: this.base, env: {} });
+      const r = await review(this.dir, cfg, { via: critic, base: this.base, env: {}, request: this.reviewRequest() });
       if (r.source === "model") {
         this.report.steps.push({
           role: cfg.review.role,
@@ -603,7 +623,8 @@ class Graph {
       }
       if (r.verdict === "ERROR") return this.fail(`The review could not run: ${r.error ?? r.summary}`);
       if (r.verdict === "ACCEPT") {
-        this.report.status = "accepted";
+        this.report.status = this.unfinished.size ? "needs-human" : "accepted";
+        if (this.unfinished.size) this.report.error = `The critic accepted the change, but ${[...this.unfinished.values()].join("; ")}: check that nothing is missing.`;
         return;
       }
       if (round > cfg.loops.fix_rounds) {
@@ -617,12 +638,17 @@ class Graph {
         const owner = briefs.find((b) => ownsFile(b.owns, issue.file))?.id ?? "";
         groups.set(owner, [...(groups.get(owner) ?? []), issue]);
       }
+      // A brief whose worker failed gets its turn too, even if the critic named none of its files.
+      for (const id of this.unfinished.keys()) {
+        if (id) groups.set(id, [...(groups.get(id) ?? []), { file: "(brief)", line: null, problem: "the worker stopped before finishing this brief", fix: 'every "done means" item of the brief' }]);
+      }
       for (const [owner, issues] of groups) {
         if (this.stopped()) return;
         const brief = briefs.find((b) => b.id === owner);
         const role = brief ? worker : lead;
         const maxFiles = brief ? undefined : lead ? cfg.roles[lead]?.max_files : undefined;
-        await this.work(role, brief ? `fix ${round} ${brief.id}` : `fix ${round} lead`, this.dir, fixPrompt(this.prompt(role), { brief, issues, review: rr, task: this.ctx.task, maxFiles }));
+        const out = await this.work(role, brief ? `fix ${round} ${brief.id}` : `fix ${round} lead`, this.dir, fixPrompt(this.prompt(role), { brief, issues, review: rr, task: this.ctx.task, maxFiles }));
+        if (out.ok) this.unfinished.delete(owner);
       }
       commitAll(this.dir, cfg, `fix round ${round}`);
     }
@@ -642,9 +668,9 @@ function excludes(cfg: Config): string[] {
 
 /** Files changed since `base` (committed or not), without agentcrew's runtime files. */
 export function changedFiles(dir: string, base: string, cfg: Config): string[] {
-  const tracked = git(dir, ["diff", "--name-only", base, "--", ".", ...excludes(cfg)]).out;
-  const untracked = git(dir, ["ls-files", "--others", "--exclude-standard", "--", ".", ...excludes(cfg)]).out;
-  return [...new Set(`${tracked}\n${untracked}`.split("\n").map((l) => l.trim()).filter(Boolean))];
+  // --no-renames: a moved file counts as its old and its new path, so a worker cannot take a file it does not own.
+  const tracked = gitPaths(dir, ["diff", "--name-only", "--no-renames", "-z", base, "--", ".", ...excludes(cfg)]);
+  return [...new Set([...tracked, ...untrackedFiles(dir, excludes(cfg))])];
 }
 
 function revertFiles(dir: string, base: string, files: readonly string[]): void {
@@ -711,19 +737,19 @@ function commitToBranch(ctx: GraphContext, id: string): void {
   const dir = wt.dir;
   commitAll(dir, cfg, "remaining work");
   const ex = excludes(cfg);
-  const files = git(dir, ["diff", "--name-only", wt.setupCommit!, "HEAD", "--", ".", ...ex]).out.split("\n").filter(Boolean);
+  const files = gitPaths(dir, ["diff", "--name-only", "-z", wt.setupCommit!, "HEAD", "--", ".", ...ex]);
   if (!files.length) {
     if (report.status === "accepted") report.status = "no-changes";
     return;
   }
-  const patch = git(dir, ["diff", "--binary", "--no-color", wt.setupCommit!, "HEAD", "--", ".", ...ex]);
-  if (!patch.ok) throw new Error(`git diff failed: ${patch.err}`);
+  // Git writes the patch itself: files that are not UTF-8 would not survive a trip through a JS string.
   const patchFile = join(dirname(dir), "result.patch");
-  writeFileSync(patchFile, patch.out);
+  const patch = git(dir, ["diff", "--binary", "--no-color", "--no-ext-diff", "--no-textconv", `--output=${patchFile}`, wt.setupCommit!, "HEAD", "--", ".", ...ex]);
+  if (!patch.ok) throw new Error(`git diff failed: ${patch.err}`);
   const branch = `${cfg.run.branch_prefix}${id}`;
   const co = git(dir, ["checkout", "-q", "-f", "-b", branch, wt.baseCommit]);
   if (!co.ok) throw new Error(`git checkout -b ${branch} failed: ${co.err}`);
-  const apply = git(dir, ["apply", "--index", "--binary", "--whitespace=nowarn", patchFile]);
+  const apply = git(dir, ["apply", "--cached", "--binary", "--whitespace=nowarn", patchFile]);
   if (!apply.ok) throw new Error(`could not apply the team's work on ${branch}: ${apply.err}`);
 
   const title = firstLine(ctx.task).slice(0, 72);
@@ -740,6 +766,7 @@ function commitToBranch(ctx: GraphContext, id: string): void {
   const ident = git(dir, ["config", "user.email"]).out.trim() ? [] : AGENTCREW_IDENTITY;
   const commit = git(dir, [...ident, "commit", "-q", "--no-verify", "-F", msgFile]);
   if (!commit.ok) throw new Error(`git commit on ${branch} failed: ${commit.err}`);
+  git(dir, ["reset", "-q", "--hard"]); // the patch only went to the index: bring the files along, for --keep
   Object.assign(report, { branch, base: wt.baseCommit.slice(0, 12), files });
 }
 
@@ -747,10 +774,9 @@ function commitToBranch(ctx: GraphContext, id: string): void {
 function dirtyOutsideTeam(root: string, cfg: Config): string[] {
   const team = [cfg.memory.dir, CREW_DIR, ".claude/worktrees", cfg.eval.results_dir];
   const config = findConfigFile(root);
-  return git(root, ["status", "--porcelain"])
-    .out.split("\n")
-    .map((l) => l.slice(3).trim().replace(/^"|"$/g, ""))
-    .filter((f) => f && !team.some((t) => f === t || f.startsWith(`${t}/`)) && !(config && join(root, f) === config));
+  return statusEntries(root)
+    .map((e) => e.paths[0]!)
+    .filter((f) => !team.some((t) => f === t || f.startsWith(`${t}/`)) && !(config && join(root, f) === config));
 }
 
 /** An empty report, filled in by runGraph. */
@@ -811,7 +837,10 @@ export async function run(root: string, cfg: Config, task: string, opts: RunOpti
   } finally {
     if (wt) {
       if (keep) report.worktree = wt.dir;
-      else removeTeamWorktree(root, wt);
+      else {
+        const left = removeTeamWorktree(root, wt);
+        if (left) report.notes.push(`Could not delete ${left} (still in use by a program an agent started?). Delete it later.`);
+      }
     }
   }
 
@@ -819,7 +848,7 @@ export async function run(root: string, cfg: Config, task: string, opts: RunOpti
   if (cfg.run.close && report.kind && report.kind !== "question" && report.status !== "planned" && cfg.roles[cfg.close.role]?.enabled) {
     opts.onProgress?.("close: scribe…");
     try {
-      const c = await close(root, cfg, { since: report.date });
+      const c = await close(root, cfg);
       report.close = { status: c.status, added: c.added, retired: c.retired, ...(c.error ? { error: c.error } : {}) };
     } catch (e) {
       report.close = { status: "error", added: [], retired: [], error: (e as Error).message };

@@ -167,8 +167,12 @@ async function runTask(root: string, cfg: Config, task: GoldenTask, harness: Har
     if (model) result.model = model;
     const r = await workAndGrade(root, cfg, team, task, wt, result, opts);
     return opts.keep ? { ...r, worktree: wt.dir } : r;
+  } catch (e) {
+    // One task that cannot run must not cost the results of the others.
+    return { ...result, status: "setup-error", error: (e as Error).message };
   } finally {
-    if (!opts.keep) removeTeamWorktree(root, wt);
+    const left = opts.keep ? undefined : removeTeamWorktree(root, wt);
+    if (left) opts.onProgress?.(`  could not delete ${left} (still in use by a program the agent started?)`);
   }
 }
 
@@ -363,20 +367,28 @@ export async function runEval(root: string, cfg: Config, opts: EvalOptions = {})
   const now = opts.now ?? new Date();
   const stem = `${now.toISOString().slice(0, 19).replace(/:/g, "-")}${opts.label ? `-${opts.label.replace(/[^\w.-]+/g, "_")}` : ""}`;
   const results: TaskResult[] = [];
+  const resultsDir = join(root, cfg.eval.results_dir);
+  let id: string | undefined;
+  // Saved after every task, so an interrupted exam keeps what it already paid for.
+  const save = (): EvalRun => {
+    if (!id) {
+      // Two runs in the same second (or with the same label) must not overwrite each other's report.
+      id = stem;
+      for (let n = 2; existsSync(join(resultsDir, `${id}.json`)); n++) id = `${stem}-${n}`;
+    }
+    const run: EvalRun = { id, ...(opts.label ? { label: opts.label } : {}), date: now.toISOString(), week: isoWeek(now), harness, tasks: results, summary: summarize(results) };
+    mkdirSync(resultsDir, { recursive: true });
+    writeFileSync(join(resultsDir, `${id}.json`), `${JSON.stringify(run, null, 2)}\n`);
+    return run;
+  };
+  let run!: EvalRun;
   for (const [i, task] of tasks.entries()) {
     opts.onProgress?.(`[${i + 1}/${tasks.length}] ${task.name}`);
     const r = await runTask(root, cfg, task, harness, opts);
     opts.onProgress?.(`  → ${r.score !== undefined ? `${r.score}/10` : r.status}${r.error ? ` (${r.error.split("\n")[0]})` : ""}`);
     results.push(r);
+    run = save();
   }
-  // Two runs in the same second (or with the same label) must not overwrite each other's report.
-  const resultsDir = join(root, cfg.eval.results_dir);
-  let id = stem;
-  for (let n = 2; existsSync(join(resultsDir, `${id}.json`)); n++) id = `${stem}-${n}`;
-  const run: EvalRun = { id, ...(opts.label ? { label: opts.label } : {}), date: now.toISOString(), week: isoWeek(now), harness, tasks: results, summary: summarize(results) };
-
-  mkdirSync(resultsDir, { recursive: true });
-  writeFileSync(join(resultsDir, `${id}.json`), `${JSON.stringify(run, null, 2)}\n`);
   if (opts.scoreboard !== false) addScoreboardRow(root, cfg, run);
   return run;
 }

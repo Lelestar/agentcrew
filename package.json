@@ -1,11 +1,24 @@
 {
   "name": "agentcrew",
-  "version": "0.5.1",
+  "version": "0.5.2",
   "description": "Define a self-improving AI agent team once and run it in Claude Code and Codex: shared roles, team memory, guardrails and proof-gated \"done\", on any OS.",
-  "keywords": ["claude-code", "codex", "ai-agents", "multi-agent", "agents-md", "hooks", "developer-tools"],
-  "repository": { "type": "git", "url": "git+https://github.com/Lelestar/agentcrew.git" },
+  "keywords": [
+    "claude-code",
+    "codex",
+    "ai-agents",
+    "multi-agent",
+    "agents-md",
+    "hooks",
+    "developer-tools"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Lelestar/agentcrew.git"
+  },
   "homepage": "https://github.com/Lelestar/agentcrew#readme",
-  "bugs": { "url": "https://github.com/Lelestar/agentcrew/issues" },
+  "bugs": {
+    "url": "https://github.com/Lelestar/agentcrew/issues"
+  },
   "type": "module",
   "bin": {
     "agentcrew": "dist/cli.js"
