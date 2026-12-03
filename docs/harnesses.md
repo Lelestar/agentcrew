@@ -14,7 +14,7 @@
 
 ### Codex on Windows
 
-Codex starts hook commands in PowerShell. There, `npx` resolves to `npx.ps1`, which Windows refuses to run under its default execution policy (`Restricted`). `.codex/hooks.json` therefore gives Codex a Windows variant that calls `npx.cmd`. If you changed `hooks.command`, set `hooks.command_windows` to match.
+Codex starts hook commands in PowerShell. There, `npx` resolves to `npx.ps1`, which Windows refuses to run under its default execution policy (`Restricted`). The default hooks call `node`, which is not affected. If `hooks.command` starts with `npx`, Codex gets a Windows variant that calls `npx.cmd`. For any other script, set `hooks.command_windows`.
 
 ### Codex sandbox
 

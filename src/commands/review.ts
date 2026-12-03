@@ -1,7 +1,7 @@
 import { z } from "zod";
 import type { Usage } from "../adapters/types.js";
 import { type Config, ConfigError, detectCurrentHarness, HARNESS_IDS, type HarnessId, resolveRoleHarness } from "../core/config.js";
-import { diffForReview, git, type ReviewDiff, requireGitRepo } from "../core/git.js";
+import { diffForReview, git, requireGitRepo, restoreTree, type ReviewDiff, snapshotTree } from "../core/git.js";
 import { roleModel, runHeadless } from "../core/headless.js";
 import { appendReview, readLessons } from "../core/memory.js";
 import { formatProofFailure, type ProofResult, runProofs } from "../core/proof.js";
@@ -61,6 +61,8 @@ export interface ReviewOptions {
   skipProof?: boolean;
   /** What was asked for (the request, the briefs with their "done means"): the reviewer checks the change against it. */
   request?: string;
+  /** `root` is a throwaway copy: the reviewer may run commands there. Files it changes are put back. */
+  throwaway?: boolean;
   env?: NodeJS.ProcessEnv;
 }
 
@@ -91,7 +93,7 @@ function pickReviewer(cfg: Config, roleName: string, via: string | undefined, en
   return { reviewer: resolveRoleHarness(cfg.roles[roleName]!, cfg, from ?? cfg.lead_harness), from };
 }
 
-export function reviewPrompt(rolePrompt: string, ctx: { proofs: ProofResult[]; skipped: boolean; lessons: string[]; diff: ReviewDiff; request?: string; previous?: LastReject }): string {
+export function reviewPrompt(rolePrompt: string, ctx: { proofs: ProofResult[]; skipped: boolean; lessons: string[]; diff: ReviewDiff; request?: string; previous?: LastReject; canRun?: boolean }): string {
   const request = ctx.request?.trim();
   const out: string[] = [rolePrompt.trim(), "", "---", "", "# Headless review (agentcrew review)", ""];
   out.push("These instructions replace any other answer format above.");
@@ -99,6 +101,7 @@ export function reviewPrompt(rolePrompt: string, ctx: { proofs: ProofResult[]; s
   else if (ctx.proofs.length) out.push(`- agentcrew already ran the proof commands and they pass (${ctx.proofs.map((p) => `\`${p.command}\``).join(", ")}). Do not run them again.`);
   else out.push("- No proof commands are configured: judge from the code alone and say so in the summary.");
   out.push("- Review the change below. You may read any file of the project to check it. Do not modify anything.");
+  if (ctx.canRun) out.push("- You are in a throwaway copy of the project: when reading does not settle whether something works, run it.");
   if (request) {
     out.push(
       "- Check it against the request below: go through every part and every \"done means\" item. A missing or half-done part is a REJECT, and so is a change to a file the request neither names nor needs.",
@@ -180,14 +183,31 @@ export async function review(root: string, cfg: Config, opts: ReviewOptions = {}
   const { model, effort } = roleModel(cfg, roleName, reviewer);
   const base = git(root, ["rev-parse", "--verify", "--quiet", `${opts.base ?? "HEAD"}^{commit}`]).out.trim();
   const previous = readLastReject(root, base);
+  const before = opts.throwaway && cfg.headless.allow_shell ? snapshotTree(root) : undefined;
+  const canRun = !!before;
   const outcome = await runHeadless<Answer>(
     cfg,
     reviewer,
-    { cwd: root, prompt: reviewPrompt(role.prompt, { proofs, skipped, lessons, diff, request: opts.request, previous }), model, effort, schema: REVIEW_JSON_SCHEMA, tools: "readonly" },
+    {
+      cwd: root,
+      prompt: reviewPrompt(role.prompt, { proofs, skipped, lessons, diff, request: opts.request, previous, canRun }),
+      model,
+      effort,
+      schema: REVIEW_JSON_SCHEMA,
+      tools: canRun ? "verify" : "readonly",
+      fullAccess: cfg.headless.codex_sandbox === "danger-full-access",
+    },
     (v) => AnswerSchema.parse(v),
     cfg.review.timeout_s * 1000,
   );
   const spent = { ...(outcome.usage ? { usage: outcome.usage } : {}), durationMs: outcome.durationMs };
+  if (before) {
+    try {
+      restoreTree(root, before);
+    } catch (e) {
+      return { verdict: "ERROR", source: "model", reviewer, model, summary: "The reviewer changed files that could not be put back.", issues: [], proofs, error: (e as Error).message, ...spent };
+    }
+  }
   if (!outcome.ok) return { verdict: "ERROR", source: "model", reviewer, model, summary: "The review could not run.", issues: [], proofs, error: outcome.error, ...spent };
 
   const a = outcome.value;

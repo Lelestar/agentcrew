@@ -253,6 +253,23 @@ describe("agentcrew run", { timeout: 120_000 }, () => {
     expect(r.error).toContain("protected files: .env");
   });
 
+  it("lets the critic run commands and puts back the files it changed", async () => {
+    const root = makeProject();
+    const cli = fakeClis();
+    script([
+      route("fix"),
+      { match: "## Brief fix:", edit: true, write: { "a.js": "1\n", "[id].js": "1\n" }, answer: "done" },
+      { ...accept, write: { "a.js": "critic\n", "[id].js": "critic\n", "probe.js": "critic\n" } },
+      scribe,
+    ]);
+    const r = await run(root, loadConfig(root), "Fix it", HOOKS);
+    expect(r.status).toBe("accepted");
+    expect(cli.history().find((c) => c.rule === REVIEW)!.prompt).toContain("throwaway copy");
+    expect(out(root, "diff", "--name-only", "HEAD", r.branch!).trim().split("\n").sort()).toEqual(["[id].js", "a.js"]);
+    expect(out(root, "show", `${r.branch}:a.js`)).toBe("1\n");
+    expect(out(root, "show", `${r.branch}:[id].js`)).toBe("1\n");
+  });
+
   it("answers a question without changing anything", async () => {
     const root = makeProject();
     const cli = fakeClis();

@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { ADAPTERS } from "./adapters/index.js";
 import { close, formatClose } from "./commands/close.js";
-import { doctor } from "./commands/doctor.js";
+import { checkProofs, doctor } from "./commands/doctor.js";
 import { formatEval, formatTaskList, runEval } from "./commands/eval.js";
 import { init } from "./commands/init.js";
 import { addLesson, formatStats, lessonStats, planRetire, retireLessons } from "./commands/lessons.js";
@@ -28,7 +28,7 @@ Usage:
   agentcrew sync [--check] [--force]
                                  Generate native files for each harness (--check: exit 1 if out of date;
                                  --force: also replace files of yours that are in the way)
-  agentcrew doctor               Check the environment and the generated files
+  agentcrew doctor [--proof]     Check the environment and the generated files (--proof: also run each proof once)
   agentcrew review [--task "<request>" | --file <brief.md>] [--via <harness>] [--base <ref>] [--skip-proof] [--json]
                                  Cross-model review of the uncommitted changes: runs the proofs, then asks
                                  the other provider for ACCEPT or REJECT (exit 0 / 1; 2 = could not review).
@@ -81,6 +81,7 @@ async function main(argv: string[]): Promise<number> {
     options: {
       cwd: { type: "string", short: "C" },
       check: { type: "boolean" },
+      proof: { type: "boolean" },
       harness: { type: "string" },
       via: { type: "string" },
       base: { type: "string" },
@@ -156,6 +157,7 @@ async function main(argv: string[]): Promise<number> {
     case "doctor": {
       const root = findProjectRoot(cwd) ?? cwd;
       const checks = doctor(root);
+      if (values.proof && !checks.some((c) => c.label === "crew.config")) checks.push(...(await checkProofs(root, loadConfig(root))));
       const icon = { ok: "✔", warn: "!", fail: "✘" } as const;
       for (const c of checks) console.log(`${icon[c.status]} ${c.label}${c.detail ? `\n    ${c.detail}` : ""}`);
       return checks.some((c) => c.status === "fail") ? 1 : 0;

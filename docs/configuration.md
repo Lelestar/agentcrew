@@ -34,7 +34,7 @@ The proofs decide whether work is done: the stop hook, `review` and `eval` all r
 
 | Key | Default | Meaning |
 |---|---|---|
-| `hooks.command` | `npx --no-install agentcrew` | How harnesses call agentcrew. With a global install, `agentcrew` saves the npx start-up time on every hook. |
+| `hooks.command` | `npx --no-install agentcrew` | How harnesses call agentcrew. With the default, hooks start the project's agentcrew with `node` directly and use `npx` only when it is not installed there. With a global install, set it to `agentcrew`. |
 | `hooks.command_windows` | `command` with `npx` → `npx.cmd` | What Codex runs on Windows. See [harness notes](harnesses.md#codex-on-windows). |
 | `hooks.verify_before_stop` | 3 attempts | `max_attempts`, `timeout_s`, `only_when_dirty`. Proofs are not re-run when nothing changed since the last green run. |
 | `hooks.log_failures.heuristic` | `true` | On Codex, detect failed commands from their output. See [harness notes](harnesses.md#codex). |

@@ -8,6 +8,9 @@ export type HarnessId = (typeof HARNESS_IDS)[number];
 
 export const CONFIG_FILES = ["crew.config.yaml", "crew.config.yml", "crew.config.json"] as const;
 
+/** How agents are told to call agentcrew. Hooks take a faster way to the same program, see LAUNCHER. */
+export const DEFAULT_HOOK_COMMAND = "npx --no-install agentcrew";
+
 const HarnessIdSchema = z.enum(HARNESS_IDS);
 const EffortSchema = z.enum(["low", "medium", "high", "xhigh", "max"]);
 export type Effort = z.infer<typeof EffortSchema>;
@@ -103,8 +106,8 @@ export const ConfigSchema = z
       .object({
         command: z
           .string()
-          .default("npx --no-install agentcrew")
-          .describe("How harnesses invoke agentcrew. Use 'agentcrew' if installed globally (faster)."),
+          .default(DEFAULT_HOOK_COMMAND)
+          .describe("How harnesses invoke agentcrew. With the default, hooks start the project's agentcrew with node directly, without the npx start-up time."),
         command_windows: z
           .string()
           .optional()

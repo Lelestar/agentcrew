@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.9.0
+
+- Hooks start the project's agentcrew with `node` instead of `npx`: about 0.2 s per command or edit instead of 1 s. They also work from a subfolder that has its own `package.json`. A `hooks.command` of your own is used as is.
+- In `run`, the critic can run commands to check behaviour. It works in a throwaway copy, and files it changes are put back. `agentcrew review` in your own folder stays read-only.
+- `agentcrew doctor --proof` also runs each proof command once.
+
+Run `agentcrew sync` after updating. In Codex, approve the changed hooks with `/hooks`: until then they do not run.
+
 ## 0.8.0
 
 Safety:

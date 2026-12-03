@@ -4,12 +4,24 @@ import { type Config, loadConfig } from "../core/config.js";
 import { readText } from "../core/fsutil.js";
 import { isGitRepo } from "../core/git.js";
 import { probe } from "../core/proc.js";
+import { runProofs } from "../core/proof.js";
 import { computeChanges, planAll } from "../generate/sync.js";
 
 export interface Check {
   status: "ok" | "warn" | "fail";
   label: string;
   detail?: string;
+}
+
+/** Runs every proof command once, as the Stop hook would: a proof that is red or slow now blocks every "done". */
+export async function checkProofs(root: string, cfg: Config): Promise<Check[]> {
+  const v = cfg.hooks.verify_before_stop;
+  const results = await runProofs(cfg.proof, { cwd: root, budgetMs: v.timeout_s * 1000, tailLines: v.tail_lines });
+  return results.map((r) => {
+    if (r.ok) return { status: "ok", label: `proof passes: ${r.command}` };
+    if (r.skipped) return { status: "warn", label: `proof not run: ${r.command}`, detail: "an earlier one failed" };
+    return { status: "fail", label: `proof ${r.timedOut ? `exceeds ${v.timeout_s} s` : `fails with exit code ${r.code}`}: ${r.command}`, detail: r.tail.trim().replace(/\n/g, "\n    ") };
+  });
 }
 
 export function doctor(root: string): Check[] {

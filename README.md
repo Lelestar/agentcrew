@@ -47,7 +47,7 @@ Before `sync`, check the proof commands in `crew.config.yaml`. Then work in Clau
 
 ## Status
 
-Early (0.8): every layer and loop of the method is in place, tested on Windows with Claude Code and the Codex CLI. See the [changelog](CHANGELOG.md).
+Early (0.9): every layer and loop of the method is in place, tested on Windows with Claude Code and the Codex CLI. See the [changelog](CHANGELOG.md).
 
 ## Credits
 

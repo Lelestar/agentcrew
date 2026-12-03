@@ -1,5 +1,5 @@
 import type { PlannedFile } from "../adapters/types.js";
-import { type Config, type HarnessId, resolveRoleHarness } from "../core/config.js";
+import { type Config, DEFAULT_HOOK_COMMAND, type HarnessId, resolveRoleHarness } from "../core/config.js";
 import { describeProof } from "../core/proof.js";
 import type { RoleIR, TeamIR } from "../core/roles.js";
 import type { HookName } from "../hooks/types.js";
@@ -36,8 +36,18 @@ export interface HookGroup {
 }
 export type HookTable = Record<string, HookGroup[]>;
 
+/**
+ * Starts the agentcrew installed in the project (or a folder above) without npx, which costs about a second on
+ * every hook. Falls back to npx, which also finds a global install. No $, %, ` or inner double quotes: the same
+ * text has to work in sh, PowerShell and cmd.
+ */
+export const LAUNCHER =
+  "let p;try{p=require.resolve('agentcrew/dist/cli.js')}catch{}p?import(require('url').pathToFileURL(p)):process.exitCode=require('child_process').spawnSync('npx --no-install agentcrew '+process.argv.slice(2).join(' '),{shell:true,stdio:'inherit'}).status";
+
+const direct = (cfg: Config) => cfg.hooks.command === DEFAULT_HOOK_COMMAND;
+
 export function hookCommand(cfg: Config, hook: HookName, harness: HarnessId): string {
-  return `${cfg.hooks.command} hook ${hook} --harness ${harness}`;
+  return `${direct(cfg) ? `node -e "${LAUNCHER}" agentcrew` : cfg.hooks.command} hook ${hook} --harness ${harness}`;
 }
 
 /**
@@ -45,8 +55,10 @@ export function hookCommand(cfg: Config, hook: HookName, harness: HarnessId): st
  * which the default execution policy refuses to run; the npx.cmd shim runs fine. Undefined when no change is needed.
  */
 export function windowsHookCommand(cfg: Config, hook: HookName, harness: HarnessId): string | undefined {
-  const base = cfg.hooks.command_windows ?? cfg.hooks.command.replace(/^(npx|npm|pnpm|yarn|bunx)(?=\s|$)/, "$1.cmd");
-  return base === cfg.hooks.command ? undefined : `${base} hook ${hook} --harness ${harness}`;
+  const { command, command_windows } = cfg.hooks;
+  if (!command_windows && direct(cfg)) return undefined;
+  const base = command_windows ?? command.replace(/^(npx|npm|pnpm|yarn|bunx)(?=\s|$)/, "$1.cmd");
+  return base === command ? undefined : `${base} hook ${hook} --harness ${harness}`;
 }
 
 const isOurs = (h: unknown): boolean => {

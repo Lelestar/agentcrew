@@ -1,11 +1,14 @@
+import { execSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parse as parseToml } from "smol-toml";
 import { describe, expect, it } from "vitest";
 import { parse as parseYaml } from "yaml";
 import { init } from "../src/commands/init.js";
-import { loadConfig } from "../src/core/config.js";
+import { checkProofs } from "../src/commands/doctor.js";
+import { loadConfig, parseConfig } from "../src/core/config.js";
 import { splitFrontmatter } from "../src/core/roles.js";
+import { hookCommand, LAUNCHER, windowsHookCommand } from "../src/generate/common.js";
 import { computeChanges, planAll } from "../src/generate/sync.js";
 import { runHook } from "../src/hooks/run.js";
 import { makeProject, sync, tempDir } from "./helpers.js";
@@ -53,9 +56,31 @@ describe("init + sync", () => {
     expect(Object.keys(settings.hooks)).toEqual(["SessionStart", "PreToolUse", "PostToolUseFailure", "Stop"]);
     const codexHooks = JSON.parse(read(root, ".codex/hooks.json"));
     expect(Object.keys(codexHooks.hooks)).toEqual(["SessionStart", "PreToolUse", "PostToolUse", "Stop"]);
-    expect(codexHooks.hooks.Stop[0].hooks[0].command).toBe("npx --no-install agentcrew hook stop --harness codex");
+    expect(codexHooks.hooks.Stop[0].hooks[0].command).toBe(`node -e "${LAUNCHER}" agentcrew hook stop --harness codex`);
+    expect(codexHooks.hooks.Stop[0].hooks[0].commandWindows).toBeUndefined();
     // Codex runs hooks in PowerShell on Windows, where npx.ps1 is blocked by the default execution policy.
-    expect(codexHooks.hooks.Stop[0].hooks[0].commandWindows).toBe("npx.cmd --no-install agentcrew hook stop --harness codex");
+    const cfg = parseConfig({ version: 1, hooks: { command: "npx agentcrew" } });
+    expect(hookCommand(cfg, "stop", "codex")).toBe("npx agentcrew hook stop --harness codex");
+    expect(windowsHookCommand(cfg, "stop", "codex")).toBe("npx.cmd agentcrew hook stop --harness codex");
+  });
+
+  it("starts the project's agentcrew from any subfolder, through the shell", () => {
+    const root = makeProject();
+    const pkg = join(root, "node_modules/agentcrew");
+    mkdirSync(join(pkg, "dist"), { recursive: true });
+    mkdirSync(join(root, "src/deep"), { recursive: true });
+    writeFileSync(join(pkg, "package.json"), '{"type":"module"}');
+    writeFileSync(join(pkg, "dist/cli.js"), "process.stdin.on('data', (d) => console.log(process.argv.slice(2).join(' '), String(d)));\n");
+    const command = hookCommand(loadConfig(root), "pre-tool", "codex");
+    const run = (shell: string | boolean) => execSync(command, { cwd: join(root, "src/deep"), input: "{}", encoding: "utf8", ...(shell === true ? {} : { shell: shell as string }) }).trim();
+    expect(run(true)).toBe("hook pre-tool --harness codex {}");
+    if (process.platform === "win32") expect(run("powershell.exe")).toBe("hook pre-tool --harness codex {}");
+  });
+
+  it("runs the proofs once for doctor --proof", async () => {
+    const root = makeProject();
+    const cfg = parseConfig({ version: 1, proof: ["node -e 0", "node -e process.exit(3)", "node -e 0"] });
+    expect((await checkProofs(root, cfg)).map((c) => c.status)).toEqual(["ok", "fail", "warn"]);
   });
 
   it("is idempotent and keeps user content in merged files", () => {
@@ -72,7 +97,7 @@ describe("init + sync", () => {
     expect(after.permissions).toEqual({ allow: ["Bash(npm test)"] });
     expect(after.hooks.Stop.flatMap((g: { hooks: { command: string }[] }) => g.hooks.map((h) => h.command))).toEqual([
       "./mine.sh",
-      "npx --no-install agentcrew hook stop --harness claude-code",
+      `node -e "${LAUNCHER}" agentcrew hook stop --harness claude-code`,
     ]);
   });
 

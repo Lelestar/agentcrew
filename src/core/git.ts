@@ -99,6 +99,33 @@ export function workingTreeFingerprint(cwd: string, ignore: readonly string[] = 
   return hash.digest("hex");
 }
 
+/** The files of a repository (untracked ones too, ignored ones not) as a git tree, without touching its index. */
+export function snapshotTree(root: string): string | undefined {
+  const dir = mkdtempSync(join(tmpdir(), "agentcrew-index-"));
+  const env = { GIT_INDEX_FILE: join(dir, "index") };
+  try {
+    git(root, ["read-tree", "HEAD"], env); // fails without a commit: the index then starts empty
+    if (!git(root, ["add", "-A"], env).ok) return undefined;
+    return git(root, ["write-tree"], env).out.trim() || undefined;
+  } finally {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
+  }
+}
+
+/** Puts the files back as they were in `tree` (from snapshotTree). Returns the files that had changed. */
+export function restoreTree(root: string, tree: string): string[] {
+  const now = snapshotTree(root);
+  if (!now) throw new Error("git could not read the files");
+  if (now === tree) return [];
+  const changed = gitPaths(root, ["diff", "--name-only", "--no-renames", "-z", tree, now]);
+  const before = new Set(gitPaths(root, ["ls-tree", "-r", "--name-only", "-z", tree]));
+  for (const f of changed) {
+    if (!before.has(f)) rmSync(join(root, f), { force: true, maxRetries: 3 });
+    else if (!git(root, ["--literal-pathspecs", "restore", `--source=${tree}`, "--worktree", "--", f]).ok) throw new Error(`git could not restore ${f}`);
+  }
+  return changed;
+}
+
 /**
  * Three-way merge of a small text file: what `next` changed from `base`, applied to `current`.
  * Undefined when both changed the same lines.

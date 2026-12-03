@@ -598,7 +598,7 @@ class Graph {
     for (let round = 1; ; round++) {
       if (this.stopped()) return;
       this.progress(`review ${round}: ${critic}…`);
-      const r = await review(this.dir, cfg, { via: critic, base: this.base, env: {}, request: this.reviewRequest() });
+      const r = await review(this.dir, cfg, { via: critic, base: this.base, env: {}, request: this.reviewRequest(), throwaway: true });
       if (r.source === "model") {
         this.report.steps.push({
           role: cfg.review.role,
