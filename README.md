@@ -17,6 +17,8 @@ You describe roles, models and proof commands in one config file. agentcrew writ
 
 ## Quick start
 
+You need Node 22+, git, and the Claude Code and Codex CLIs, both logged in. With only one of them, set `harnesses` and `lead_harness` in `crew.config.yaml`.
+
 ```sh
 npm i -D agentcrew        # not on npm yet: npm i -D github:Lelestar/agentcrew
 npx agentcrew init        # crew.config.yaml, .crew/ (roles, skills), team/, evals/
@@ -24,7 +26,9 @@ npx agentcrew sync        # writes .claude/, .codex/, .agents/skills, AGENTS.md,
 npx agentcrew doctor      # checks the environment and the generated files
 ```
 
-Before `sync`, check the proof commands in `crew.config.yaml`. Then work in Claude Code or Codex as usual. Commit the generated files.
+Before `sync`, check the proof commands in `crew.config.yaml`. Commit the generated files.
+
+**Codex: trust the project, then approve the hooks with `/hooks`.** Until then, guardrails and proofs do not run there. Do it again when an update changes the hooks. Then work in Claude Code or Codex as usual.
 
 | Command | What it does |
 |---|---|
