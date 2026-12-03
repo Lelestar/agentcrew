@@ -42,6 +42,7 @@ export function renderTemplate(text: string, cfg: Config): string {
     proof: cfg.proof.length ? cfg.proof.map(describeProof).join(", ") : "(no proof commands configured — see crew.config.yaml)",
     fix_rounds: String(cfg.loops.fix_rounds),
     memory_dir: cfg.memory.dir,
+    agentcrew: cfg.hooks.command,
     max_new_lessons: String(cfg.memory.max_new_per_run),
     max_active_lessons: String(cfg.memory.max_active_lessons),
   };

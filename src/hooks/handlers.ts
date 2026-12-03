@@ -3,6 +3,7 @@ import type { Config } from "../core/config.js";
 import { toPosixRelative } from "../core/fsutil.js";
 import { isGitRepo, workingTreeFingerprint, workingTreeStatus } from "../core/git.js";
 import { protectedBy } from "../core/glob.js";
+import { openSince, readLedger, worthLearning } from "../core/ledger.js";
 import { appendFailure, readLessons, recentLessons } from "../core/memory.js";
 import { tailLines } from "../core/proc.js";
 import { formatProofFailure, runProofs } from "../core/proof.js";
@@ -24,15 +25,27 @@ export function runtimePaths(cfg: Config): string[] {
   return [`${STATE_DIR}/`, ".claude/worktrees/", `${m}/failures.jsonl`, `${m}/reviews.jsonl`, `${m}/history.jsonl`, `${m}/runs/`, `${m}/proposals/`, `${m}/scoreboard.md`, `${cfg.eval.results_dir.replace(/\/+$/, "")}/`];
 }
 
-export function onSessionStart(ctx: HookContext): HookResult {
+/** One line for the human when there is something to learn from, at the start of a new session only. */
+function learnReminder(ctx: HookContext, source: string | undefined): HookResult {
+  if (source && source !== "startup") return {};
+  const now = new Date();
+  const { remarks, repeated } = worthLearning(readLedger(ctx.root, ctx.config, openSince(ctx.root, ctx.config, now), now));
+  if (!remarks && !repeated) return {};
+  const what = [remarks ? `${remarks} critic remark(s)` : "", repeated ? `${repeated} repeated error(s)` : ""].filter(Boolean).join(" and ");
+  return { userMessage: `agentcrew: ${what} to learn from. Type ${ctx.harness === "codex" ? "$learn" : "/learn"} when you have a minute.` };
+}
+
+export function onSessionStart(ctx: HookContext, ev: Extract<HookEvent, { kind: "session-start" }>): HookResult {
   const opt = ctx.config.hooks.inject_lessons;
   if (!opt.enabled) return {};
+  const reminder = learnReminder(ctx, ev.source);
   const lessons = readLessons(ctx.root, ctx.config.memory.dir);
   const recent = recentLessons(lessons, opt.max);
-  if (recent.length === 0) return {};
+  if (recent.length === 0) return reminder;
   const lines = recent.map((l) => `- ${l.date ? `[${l.date}] ` : ""}${l.text}`);
   const shown = recent.length < lessons.active.length ? ` (${recent.length} most recent of ${lessons.active.length})` : "";
   return {
+    ...reminder,
     context: [
       `Team lessons from ${ctx.config.memory.dir}/lessons.md${shown}. They come from past mistakes on this project; follow them:`,
       ...lines,

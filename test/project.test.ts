@@ -4,9 +4,13 @@ import { join } from "node:path";
 import { parse as parseToml } from "smol-toml";
 import { describe, expect, it } from "vitest";
 import { parse as parseYaml } from "yaml";
+import { humanCorrections, lessonChurn } from "../src/commands/eval.js";
 import { init } from "../src/commands/init.js";
+import { learnApply, learnBrief } from "../src/commands/learn.js";
+import { revert } from "../src/commands/revert.js";
 import { checkProofs } from "../src/commands/doctor.js";
 import { loadConfig, parseConfig } from "../src/core/config.js";
+import { parseLessons } from "../src/core/memory.js";
 import { splitFrontmatter } from "../src/core/roles.js";
 import { hookCommand, LAUNCHER, windowsHookCommand } from "../src/generate/common.js";
 import { computeChanges, planAll } from "../src/generate/sync.js";
@@ -50,7 +54,8 @@ describe("init + sync", () => {
     const toml = parseToml(read(root, ".codex/agents/scribe.toml")) as Record<string, string>;
     expect(toml.name).toBe("scribe");
     expect(toml.developer_instructions).toContain("team/");
-    expect(read(root, ".agents/skills/close-run/SKILL.md")).toBe(read(root, ".claude/skills/close-run/SKILL.md"));
+    expect(read(root, ".agents/skills/learn/SKILL.md")).toBe(read(root, ".claude/skills/learn/SKILL.md"));
+    expect(read(root, ".claude/skills/learn/SKILL.md")).toContain("Run `npx --no-install agentcrew learn`");
 
     const settings = JSON.parse(read(root, ".claude/settings.json"));
     expect(Object.keys(settings.hooks)).toEqual(["SessionStart", "PreToolUse", "PostToolUseFailure", "Stop"]);
@@ -174,6 +179,50 @@ describe("hooks end to end", () => {
       const ctx = JSON.parse(out.stdout).hookSpecificOutput.additionalContext as string;
       expect(ctx).toContain("- [2026-11-01] Run the linter.\n- [2026-11-20] Never mock the database.");
     }
+  });
+
+  it("reminds the human to learn, once there is something worth it", async () => {
+    const root = makeProject();
+    const start = async (harness: string, source = "startup") => (JSON.parse((await hook(root, "session-start", harness, { source })).stdout || "{}") as { systemMessage?: string }).systemMessage;
+    const failed = (command: string) => JSON.stringify({ ts: new Date().toISOString(), harness: "codex", command, detection: "exit-code", output_tail: "x" });
+    writeFileSync(join(root, "team/failures.jsonl"), `${failed("npm run a")}\n${failed("npm run b")}\n`);
+    expect(await start("claude-code")).toBeUndefined(); // failing once is everyday work
+    writeFileSync(join(root, "team/failures.jsonl"), `${read(root, "team/failures.jsonl")}${failed("npm run a")}\n`);
+    expect(await start("claude-code")).toBe("agentcrew: 1 repeated error(s) to learn from. Type /learn when you have a minute.");
+    expect(await start("codex")).toContain("$learn");
+    expect(await start("claude-code", "compact")).toBeUndefined();
+
+    // Handled, whatever the human accepted.
+    mkdirSync(join(root, ".crew/.state"), { recursive: true });
+    writeFileSync(join(root, ".crew/.state/learn.json"), '\uFEFF{"add": []}');
+    expect(learnApply(root, loadConfig(root))).toContain("No change");
+    expect(await start("claude-code")).toBeUndefined();
+  });
+
+  it("records the lessons the human accepted, and nothing else", () => {
+    const root = makeProject();
+    const cfg = loadConfig(root);
+    writeFileSync(join(root, "team/lessons.md"), "## Active\n- [2026-11-01] Old wording\n\n## Retired\n");
+    const now = new Date("2026-12-04T10:00:00Z");
+    const brief = learnBrief(root, cfg, now);
+    expect(brief).toContain("1. Old wording");
+    expect(brief).toContain('"until": "2026-12-04T10:00:00.000Z"');
+    expect(read(root, "team/lessons.md")).toContain("Old wording");
+    expect(() => learnApply(root, cfg, now)).toThrow("agentcrew learn");
+
+    const add = [{ rule: 'Say "no" to `$x`', from: "correction" }, { rule: "From the critic", from: "critic" }];
+    mkdirSync(join(root, ".crew/.state"), { recursive: true });
+    writeFileSync(join(root, ".crew/.state/learn.json"), JSON.stringify({ until: now.toISOString(), add, retire: [1] }));
+    expect(learnApply(root, cfg, now)).toContain("agentcrew revert learn-20261204-100000");
+    const lessons = parseLessons(read(root, "team/lessons.md"));
+    expect(lessons.active.map((l) => l.text)).toEqual(['Say "no" to `$x`', "From the critic"]);
+    expect(lessons.retired.map((l) => l.text)).toEqual(["Old wording"]);
+    const log = read(root, "team/changelog.md");
+    expect(lessonChurn(log, now)).toEqual({ added: 2, retired: 1 });
+    expect(humanCorrections(log, [], now)).toBe(1);
+    expect(existsSync(join(root, ".crew/.state/learn.json"))).toBe(false);
+    revert(root, cfg, "learn-20261204-100000", now);
+    expect(parseLessons(read(root, "team/lessons.md")).active.map((l) => l.text)).toEqual(["Old wording"]);
   });
 
   it("denies protected paths and blocked commands", async () => {

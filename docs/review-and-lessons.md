@@ -23,9 +23,19 @@ You rarely run it by hand. When the critic role has `harness: other`, the genera
 
 A review is one headless run of the other CLI, usually 15 to 60 seconds. The critic is told to allow up to `review.timeout_s` plus the proof time.
 
+## `/learn`
+
+Type `/learn` in Claude Code, or `$learn` in Codex, at the end of a session. The agent gathers:
+- what you corrected in the conversation (once is enough);
+- the commands that keep failing, and the critic's remarks, since the last time.
+
+It proposes a few lessons and waits. Only the ones you accept are written to `team/lessons.md`, and `agentcrew revert` undoes them. Entries you turned down are not proposed again.
+
+You do not have to remember it. After a task where you corrected the agent, it ends with a one-line reminder, because corrections are lost with the conversation. At the start of a session, a reminder appears if there are critic remarks or errors seen at least twice. If you ignore it, nothing is written.
+
 ## `agentcrew close`
 
-The scribe pass, at the end of a session:
+The same without you, from the failures and reviews only: `agentcrew run` ends with it.
 
 ```sh
 agentcrew close              # since the last close (default: the last 7 days)

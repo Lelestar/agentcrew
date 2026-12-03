@@ -34,7 +34,7 @@ export async function runHook(name: string, harnessId: string, stdin: string, en
     let result: HookResult = {};
     switch (event.kind) {
       case "session-start":
-        result = onSessionStart(ctx);
+        result = onSessionStart(ctx, event);
         break;
       case "pre-tool":
         result = onPreTool(ctx, event);

@@ -31,7 +31,7 @@ Commit the generated files. Do not commit `.crew/.state/` and `.claude/worktrees
 
 | Hook | When | What it does |
 |---|---|---|
-| Inject lessons | session start | Adds the most recent lessons from `team/lessons.md` to the agent's context. |
+| Inject lessons | session start | Adds the most recent lessons from `team/lessons.md` to the agent's context. Reminds you of `/learn` when there are critic remarks or repeated errors to learn from. |
 | Guardrails | before a tool runs | Refuses edits to protected paths (`evals/**`, `.env*`…) and blocked commands (`git push`…). |
 | Failure ledger | after a failed command | Appends the command and the tail of its output to `team/failures.jsonl`, with credentials masked (best effort). |
 | No "done" while red | stop | Re-runs the proof commands when the agent says it is finished. If one fails, the agent gets the output back, up to N times, then you take over. |
@@ -42,7 +42,7 @@ Hooks are Node only, so they behave the same on every OS. An internal error neve
 
 | File | Written by | Read by |
 |---|---|---|
-| `team/lessons.md` | `close`, you | the session-start hook, reviewers |
+| `team/lessons.md` | `/learn`, `close`, you | the session-start hook, reviewers |
 | `team/failures.jsonl` | the failure ledger hook | `close` |
 | `team/reviews.jsonl` | `review` | `close`, `lessons` |
 | `team/changelog.md` | `close`, `lessons`, `tune`, `revert` | `eval`, you |
@@ -57,7 +57,7 @@ Everything is plain text in git: `git diff team/` shows what the team learned, a
 
 1. You work with the lead agent as usual. Hooks keep it inside the guardrails and stop a false "done".
 2. The critic subagent runs `agentcrew review`, so the review comes from the other provider. A REJECT comes with numbered fixes and a lesson.
-3. At the end of a session, `agentcrew close` turns failures and review lessons into a few short rules.
+3. At the end of a session, `/learn` (`$learn` in Codex) proposes a few short rules from your corrections, the failures and the reviews. You choose which ones stay.
 4. Or, for a whole task without you in the loop, `agentcrew run` drives the same steps itself: router, briefs, workers in parallel, critic, scribe. See [team runner](run.md).
 5. From time to time, `agentcrew lessons retire` drops the lessons reviews no longer find relevant, and `agentcrew eval` checks the team still does the job.
 6. Once a week, `agentcrew propose` and `agentcrew tune` try one change to the team itself, and keep it only if the exam says it helps. See [weekly tuning](tuning.md).

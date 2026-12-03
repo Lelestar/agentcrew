@@ -8,6 +8,7 @@ import { close, formatClose } from "./commands/close.js";
 import { checkProofs, doctor } from "./commands/doctor.js";
 import { formatEval, formatTaskList, runEval } from "./commands/eval.js";
 import { init } from "./commands/init.js";
+import { learnApply, learnBrief } from "./commands/learn.js";
 import { addLesson, formatStats, lessonStats, planRetire, retireLessons } from "./commands/lessons.js";
 import { formatReview, review } from "./commands/review.js";
 import { formatRun, run } from "./commands/run.js";
@@ -36,6 +37,8 @@ Usage:
                                  With the request or brief, it also checks that nothing is missing
   agentcrew close [--since <date>] [--dry-run] [--via <harness>]
                                  Scribe pass: turns recent failures and reviewer lessons into team lessons
+  agentcrew learn [--apply]      For the 'learn' skill (/learn in Claude Code, $learn in Codex): what there is to
+                                 learn from, then --apply records the lessons you accepted
   agentcrew lessons list         Active lessons, with when a review last found them relevant
   agentcrew lessons add "<rule>"  A lesson from your own correction (counts on the scoreboard)
   agentcrew lessons retire [--dry-run]
@@ -186,6 +189,12 @@ async function main(argv: string[]): Promise<number> {
       const r = await close(root, cfg, { since: values.since, dryRun: values["dry-run"], via: values.via });
       console.log(values.json ? JSON.stringify(r, null, 2) : formatClose(r, cfg));
       return r.status === "error" ? 2 : 0;
+    }
+    case "learn": {
+      const root = projectRoot(cwd);
+      const cfg = loadConfig(root);
+      console.log(values.apply ? learnApply(root, cfg) : learnBrief(root, cfg));
+      return 0;
     }
     case "lessons": {
       const root = projectRoot(cwd);

@@ -189,9 +189,11 @@ export function agentsMdBlock(ir: TeamIR, cfg: Config): string {
   out.push("### Team memory");
   out.push(`- Read \`${cfg.memory.dir}/lessons.md\` before planning (the most recent lessons are also injected at session start).`);
   out.push(
-    `- Only the scribe edits \`${cfg.memory.dir}/lessons.md\`. Failed commands are logged automatically to \`${cfg.memory.dir}/failures.jsonl\`, reviews to \`${cfg.memory.dir}/reviews.jsonl\`.`,
+    `- Only the scribe and the \`learn\` skill change \`${cfg.memory.dir}/lessons.md\`. Failed commands are logged automatically to \`${cfg.memory.dir}/failures.jsonl\`, reviews to \`${cfg.memory.dir}/reviews.jsonl\`.`,
   );
-  out.push(`- To close a run, use the \`close-run\` skill, or \`${cfg.hooks.command} close\` to let the scribe run headless.`);
+  out.push(
+    "- Main session: when a task is finished and the human corrected you on the way, end with one line in their language such as \"2 corrections to remember: type /learn\" (`$learn` in Codex). They are lost with the conversation otherwise. Do not start it yourself: lessons need the human's yes.",
+  );
   out.push("");
   out.push("### Never");
   for (const p of cfg.guardrails.protected_paths) out.push(`- edit \`${p}\``);

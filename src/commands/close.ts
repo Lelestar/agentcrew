@@ -2,21 +2,17 @@ import { z } from "zod";
 import { type Config, ConfigError, detectCurrentHarness, HARNESS_IDS, type HarnessId, resolveRoleHarness } from "../core/config.js";
 import { readText } from "../core/fsutil.js";
 import { roleModel, runHeadless } from "../core/headless.js";
+import { type Ledger, ledgerText, openSince, readLedger } from "../core/ledger.js";
 import {
   appendChangelog,
   editLessons,
-  type FailureEntry,
-  failuresPath,
   lessonsPath,
-  readJsonl,
   readLessons,
   recordLessons,
-  type ReviewEntry,
-  reviewsPath,
   writeLessons,
 } from "../core/memory.js";
 import { loadTeam } from "../core/roles.js";
-import { readLastClose, writeLastClose } from "../core/state.js";
+import { writeLastClose } from "../core/state.js";
 
 const AnswerSchema = z.object({
   add: z.array(z.string()),
@@ -58,12 +54,14 @@ export interface CloseReport {
   error?: string;
 }
 
-/** How far back the scribe counts repeats: a mistake made once per session would never be seen twice otherwise. */
-const REPEAT_DAYS = 30;
+/** Cleans the lessons an agent answered with: no duplicates, at most `max`; `retire` gives numbers of active lessons. */
+export function pickLessons(active: readonly string[], add: readonly string[], retire: readonly number[], max: number): { added: string[]; retired: string[] } {
+  const known = new Set(active.map((l) => l.trim().toLowerCase()));
+  const added = [...new Set(add.map((l) => l.replace(/^[-*]\s*/, "").replace(/\s+/g, " ").trim()))].filter((l) => l && !known.has(l.toLowerCase())).slice(0, max);
+  return { added, retired: [...new Set(retire)].map((n) => active[n - 1]).filter((l): l is string => !!l) };
+}
 
-const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n)}…` : s);
-
-export function closePrompt(rolePrompt: string, ctx: { active: string[]; failures: FailureEntry[]; reviews: ReviewEntry[]; earlier?: { failures: FailureEntry[]; reviews: ReviewEntry[] }; maxNew: number }): string {
+export function closePrompt(rolePrompt: string, ctx: { active: string[]; ledger: Ledger; maxNew: number }): string {
   const out = [rolePrompt.trim(), "", "---", "", "# Headless scribe pass (agentcrew close)", ""];
   out.push("These instructions replace any other output format above. Do not edit any file: agentcrew applies your answer.");
   out.push(`- \`add\`: at most ${ctx.maxNew} new lessons, each one specific and checkable, in the form: when <situation>, do <action>, because <evidence>. Write the rule only (no date, no bullet).`);
@@ -71,24 +69,7 @@ export function closePrompt(rolePrompt: string, ctx: { active: string[]; failure
   out.push("- Prefer sharpening an existing lesson: retire it and add the better wording. Never add a near-duplicate of an active lesson.");
   out.push("- `retire`: numbers of active lessons that are wrong, superseded, duplicated or contradicted by a new one ([] if none).");
   out.push("- `notes`: one line on what you changed and why (or why nothing).");
-  out.push("", "## Active lessons");
-  if (ctx.active.length) ctx.active.forEach((l, i) => out.push(`${i + 1}. ${l}`));
-  else out.push("(none yet)");
-  const reviewLine = (r: ReviewEntry) => `- ${r.ts.slice(0, 10)} ${r.reviewer}: LESSON: ${r.lesson} (review: ${clip(r.summary, 200)})`;
-  out.push("", "## New reviewer lessons (from REJECT reviews)");
-  if (ctx.reviews.length) out.push(...ctx.reviews.map(reviewLine));
-  else out.push("(none)");
-  out.push("", "## New failed commands (from the failure ledger)");
-  if (ctx.failures.length) {
-    for (const f of ctx.failures) out.push(`- ${f.ts.slice(0, 16)} [${f.harness}] \`${clip(f.command, 200)}\` (${f.detection}): ${clip(f.output_tail.replace(/\s+/g, " "), 300)}`);
-  } else {
-    out.push("(none)");
-  }
-  const old = ctx.earlier;
-  if (old && old.failures.length + old.reviews.length) {
-    out.push("", `## Earlier entries (last ${REPEAT_DAYS} days, already closed)`, ...old.reviews.map(reviewLine));
-    for (const f of old.failures) out.push(`- ${f.ts.slice(0, 10)} \`${clip(f.command, 120)}\`: ${clip(f.output_tail.replace(/\s+/g, " "), 120)}`);
-  }
+  out.push("", ...ledgerText(ctx.active, ctx.ledger));
   out.push("", "## Answer", 'Reply with one JSON object and nothing else: {"add": ["rule"], "retire": [2], "notes": "..."}');
   return out.join("\n");
 }
@@ -97,7 +78,7 @@ export async function close(root: string, cfg: Config, opts: CloseOptions = {}):
   const now = opts.now ?? new Date();
   const roleName = cfg.close.role;
   if (!cfg.roles[roleName]?.enabled) throw new ConfigError(`close.role is '${roleName}' but crew.config.yaml has no enabled role with that name.`);
-  const pendingFrom = readLastClose(root) ?? new Date(now.getTime() - cfg.close.since_days * 86_400_000).toISOString();
+  const pendingFrom = openSince(root, cfg, now);
   const sinceInput = opts.since ?? pendingFrom;
   const sinceMs = Date.parse(sinceInput);
   if (Number.isNaN(sinceMs)) throw new ConfigError(`--since: not a date: '${sinceInput}'`);
@@ -106,14 +87,8 @@ export async function close(root: string, cfg: Config, opts: CloseOptions = {}):
   const markClosed = () => {
     if (!(sinceMs > Date.parse(pendingFrom))) writeLastClose(root, now.toISOString());
   };
-  const after = (ts: unknown) => typeof ts === "string" && Date.parse(ts) > sinceMs;
-  const before = (ts: unknown) => typeof ts === "string" && Date.parse(ts) <= sinceMs && Date.parse(ts) > now.getTime() - REPEAT_DAYS * 86_400_000;
-
-  const allFailures = readJsonl<FailureEntry>(failuresPath(root, cfg.memory.dir));
-  const allReviews = readJsonl<ReviewEntry>(reviewsPath(root, cfg.memory.dir)).filter((r) => r.verdict === "REJECT" && r.lesson);
-  const failures = allFailures.filter((f) => after(f.ts)).slice(-40);
-  const reviews = allReviews.filter((r) => after(r.ts));
-  const earlier = { failures: allFailures.filter((f) => before(f.ts)).slice(-40), reviews: allReviews.filter((r) => before(r.ts)).slice(-20) };
+  const ledger = readLedger(root, cfg, since, now);
+  const { failures, reviews } = ledger;
   const report: CloseReport = { status: "nothing", since, inputs: { failures: failures.length, reviewLessons: reviews.length }, added: [], retired: [] };
   if (!failures.length && !reviews.length) {
     if (!opts.dryRun) markClosed();
@@ -129,7 +104,7 @@ export async function close(root: string, cfg: Config, opts: CloseOptions = {}):
   const outcome = await runHeadless<Answer>(
     cfg,
     scribe,
-    { cwd: root, prompt: closePrompt(role.prompt, { active, failures, reviews, earlier, maxNew: cfg.memory.max_new_per_run }), model, effort, schema: CLOSE_JSON_SCHEMA, tools: "none" },
+    { cwd: root, prompt: closePrompt(role.prompt, { active, ledger, maxNew: cfg.memory.max_new_per_run }), model, effort, schema: CLOSE_JSON_SCHEMA, tools: "none" },
     (v) => AnswerSchema.parse(v),
     cfg.close.timeout_s * 1000,
   );
@@ -137,11 +112,7 @@ export async function close(root: string, cfg: Config, opts: CloseOptions = {}):
   if (!outcome.ok) return { ...report, status: "error", error: outcome.error };
 
   const a = outcome.value;
-  const known = new Set(active.map((l) => l.trim().toLowerCase()));
-  const added = [...new Set(a.add.map((l) => l.replace(/^[-*]\s*/, "").replace(/\s+/g, " ").trim()))]
-    .filter((l) => l && !known.has(l.toLowerCase()))
-    .slice(0, cfg.memory.max_new_per_run);
-  const retired = [...new Set(a.retire)].map((n) => active[n - 1]).filter((l): l is string => !!l);
+  const { added, retired } = pickLessons(active, a.add, a.retire, cfg.memory.max_new_per_run);
   Object.assign(report, { added, retired, notes: a.notes });
   const after_ = active.length - retired.length + added.length;
   if (after_ > cfg.memory.max_active_lessons) {

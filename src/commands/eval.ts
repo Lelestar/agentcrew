@@ -301,7 +301,7 @@ export function lessonChurn(changelog: string, now: Date): { added: number; reti
   let added = 0;
   let retired = 0;
   for (const line of changelog.split(/\r?\n/)) {
-    const m = /^-\s+(\d{4}-\d{2}-\d{2})\s+(?:close|lessons|human)\b/.exec(line);
+    const m = /^-\s+(\d{4}-\d{2}-\d{2})\s+(?:close|learn|lessons|human)\b/.exec(line);
     if (!m || m[1]! < from) continue;
     added += Number(/\+(\d+) lesson/.exec(line)?.[1] ?? 0);
     retired += Number(/retired (\d+)/.exec(line)?.[1] ?? 0);

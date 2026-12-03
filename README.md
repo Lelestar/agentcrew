@@ -34,7 +34,8 @@ Before `sync`, check the proof commands in `crew.config.yaml`. Commit the genera
 |---|---|
 | `agentcrew run "<task>"` | The whole team on one task. The result is a new branch `crew/<run>`. |
 | `agentcrew review` | Runs the proofs, then asks the other provider to ACCEPT or REJECT your uncommitted changes. |
-| `agentcrew close` | Turns recent failures and reviewer lessons into rules in `team/lessons.md`. |
+| `/learn` in the chat | Turns your corrections and the team's mistakes into lessons, once you approve them. Codex: `$learn`. |
+| `agentcrew close` | The same without you: from recent failures and reviewer lessons only. |
 | `agentcrew lessons list\|retire` | Shows which lessons reviews still find relevant, and retires the stale ones. |
 | `agentcrew eval` | Runs the golden tasks with the current team. The other provider grades them, and the score goes to `team/scoreboard.md`. |
 | `agentcrew propose` / `tune` | One proposed team change, then an A/B exam that keeps it or drops it. |
@@ -52,7 +53,7 @@ Before `sync`, check the proof commands in `crew.config.yaml`. Commit the genera
 
 ## Status
 
-Early (0.10): every layer and loop of the method is in place, tested on Windows with Claude Code and the Codex CLI. See the [changelog](CHANGELOG.md).
+Early (0.11): every layer and loop of the method is in place, tested on Windows with Claude Code and the Codex CLI. See the [changelog](CHANGELOG.md).
 
 ## Credits
 

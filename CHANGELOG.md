@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.11.0
+
+- `/learn` in Claude Code (`$learn` in Codex) replaces the `close-run` skill. It turns your corrections, the failed commands and the critic's remarks into a few proposed lessons, and records only those you accept.
+- Two reminders, only when there is something to learn: at the end of a task where you corrected the agent, and at the start of a session for critic remarks and repeated errors.
+
+To update a project: run `agentcrew init` (adds the skill, keeps your files), delete `.crew/skills/close-run/` and the `close-run` step of `.crew/roles/lead.md`, then run `agentcrew sync`.
+
 ## 0.10.0
 
 - `agentcrew weekly`: the two-minute weekly read. Exam score, cost, reviews, weakest role, best change, unused lessons and the next step, from the team's own files and without a model call.
