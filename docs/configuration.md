@@ -7,12 +7,14 @@ Everything lives in `crew.config.yaml`. Every field is documented in [`schema.js
 ```yaml
 models:
   strong: { claude-code: opus, codex: <model-id>, effort: high }   # omit a harness to inherit its session model
+  quick:  { claude-code: opus, effort: low }
+  mid:    { claude-code: sonnet, effort: medium }
   cheap:  { claude-code: haiku, effort: low }
 
 roles:
-  router: { mode: headless, model: cheap, access: readonly }   # headless = only used by agentcrew run
+  router: { mode: headless, model: quick, access: readonly }   # headless = only used by agentcrew run
   lead:   { mode: main, model: strong, max_files: 1 }   # main = written into AGENTS.md for the main session
-  worker: { model: cheap, isolation: worktree }
+  worker: { model: mid, isolation: worktree }
   critic: { model: strong, access: readonly, harness: other }   # other = a different provider than the one that wrote the code
 ```
 

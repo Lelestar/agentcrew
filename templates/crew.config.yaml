@@ -8,16 +8,18 @@ lead_harness: claude-code
 
 # Model aliases used by roles. Omit a harness to inherit the session's model there.
 models:
-  strong: { claude-code: opus, effort: high }    # add codex: <model id> to pin a Codex model
+  strong: { claude-code: opus, effort: high }     # add codex: <model id> to pin a Codex model
+  quick:  { claude-code: opus, effort: low }
+  mid:    { claude-code: sonnet, effort: medium }
   cheap:  { claude-code: haiku, effort: low }
 
 # Roles. Prompts live in .crew/roles/<name>.md.
 #   access:  edit | readonly | memory-only
 #   harness: same | other (a different provider than the one that did the work) | claude-code | codex
 roles:
-  router: { mode: headless, model: cheap, access: readonly }   # agentcrew run: question, small fix or feature?
+  router: { mode: headless, model: quick, access: readonly }   # agentcrew run: question, small fix or feature?
   lead:   { mode: main, model: strong, access: edit, max_files: 1 }
-  worker: { model: cheap, access: edit, isolation: worktree, parallel: 3 }
+  worker: { model: mid, access: edit, isolation: worktree, parallel: 3 }
   critic: { model: strong, access: readonly, harness: other }
   scribe: { model: cheap, access: memory-only }
   grader: { model: strong, access: readonly, harness: other }
@@ -42,7 +44,7 @@ memory:
 loops:
   fix_rounds: 2   # fix rounds after a REJECT, then the human
   # Weekly tuning (agentcrew propose / tune): keep a team change only if the exam score goes up
-  # and tokens per task grow by at most this share.
+  # and the cost per task grows by at most this share.
   tuning: { max_cost_increase: 0.1 }
 
 # Agents that agentcrew starts itself (`run`, `eval`) work in throwaway git worktrees outside the project.

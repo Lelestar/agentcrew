@@ -117,9 +117,10 @@ export function delegatedPrompt(role: RoleIR, cfg: Config, harness: HarnessId): 
   return [
     `You are the ${role.name}. The review runs on ${other}, a different provider from the one that wrote the code, through agentcrew.`,
     "",
-    `1. From the project root, run \`${cfg.hooks.command} review --via ${target} --task "<request>"\`. Replace <request> with what the change must do, as you were told: the request and its "done means" items, on one line, without quotes or special shell characters (or pass a brief file with \`--file\`). It runs the proof commands, sends the uncommitted changes to ${other} and prints ACCEPT or REJECT. It can take several minutes: allow up to ${minutes} minutes (run it in the background if your shell tool has a shorter limit).`,
+    `1. From the project root, run \`${cfg.hooks.command} review --via ${target} --task "<request>"\`. Replace <request> with what the human asked for and its "done means" items, on one line, without quotes or special shell characters (or pass a brief file with \`--file\`). It runs the proof commands, sends the uncommitted changes to ${other} and prints ACCEPT or REJECT. It can take several minutes: allow up to ${minutes} minutes (run it in the background if your shell tool has a shorter limit).`,
     `   It starts other programs (git, the proof commands, the ${other} CLI) and needs network access: if your shell runs in a sandbox, run this command outside it (request escalated permissions).`,
-    "2. Report its output verbatim: the verdict, the numbered fixes with `file:line`, and the LESSON line if any. The review is already recorded in the team memory.",
+    "   Use the same request at every review, without the points of earlier reviews: the reviewer remembers them, and they are not part of the request.",
+    "2. Report its output verbatim: the verdict, the numbered fixes with `file:line`, the LESSON line if any, and the line that says whether to fix or to stop. The review is already recorded in the team memory.",
     "3. Do not review the code yourself and do not modify any file.",
     `4. If the command prints ERROR (${other} CLI missing, not logged in, timeout, blocked by a sandbox), report that the review could not run. Never invent a verdict.`,
   ].join("\n");

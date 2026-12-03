@@ -136,7 +136,7 @@ describe("agentcrew propose + tune", { timeout: 180_000 }, () => {
     const root = projectWithExam();
     const cli = fakeClis();
     script([
-      { match: "# Weekly tuning proposal", answer: { title: "Add a magic skill", problem: "Item 2 fails: work is 1.", change: "A skill that says work is 2.", expected: "Exam score up.", files: [SKILL] } },
+      { match: "# Weekly tuning proposal", answer: { title: "Add a magic skill", problem: "Item 2 fails: work is 1.", change: "A skill that says work is 2.", expected: "Exam score up.", role: "lead", tasks: ["add-work"], files: [SKILL] } },
       ...exam,
     ]);
     const cfg = loadConfig(root);
@@ -153,6 +153,7 @@ describe("agentcrew propose + tune", { timeout: 180_000 }, () => {
     expect(cli.prompt("claude")).toContain("## Scoreboard");
     expect(cli.prompt("claude")).toContain("## .crew/roles/lead.md");
     expect(read(root, "team/proposals/2026-12-07-add-a-magic-skill.md")).toContain("+Export work = 2.");
+    expect(read(root, "team/proposals/2026-12-07-add-a-magic-skill.md")).toContain("should score higher: add-work");
     expect(existsSync(join(root, SKILL.path))).toBe(false);
 
     // One change at a time.

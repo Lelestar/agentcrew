@@ -62,13 +62,15 @@ export type ProofCommand = z.infer<typeof ProofCommandSchema>;
 
 const DEFAULT_MODELS = {
   strong: { "claude-code": "opus", effort: "high" },
+  quick: { "claude-code": "opus", effort: "low" },
+  mid: { "claude-code": "sonnet", effort: "medium" },
   cheap: { "claude-code": "haiku", effort: "low" },
 } as const;
 
 const DEFAULT_ROLES = {
-  router: { mode: "headless", model: "cheap", access: "readonly" },
+  router: { mode: "headless", model: "quick", access: "readonly" },
   lead: { mode: "main", model: "strong", access: "edit", max_files: 1 },
-  worker: { model: "cheap", access: "edit", isolation: "worktree", parallel: 3 },
+  worker: { model: "mid", access: "edit", isolation: "worktree", parallel: 3 },
   critic: { model: "strong", access: "readonly", harness: "other" },
   scribe: { model: "cheap", access: "memory-only" },
   grader: { model: "strong", access: "readonly", harness: "other" },
@@ -265,6 +267,10 @@ export type Config = z.infer<typeof ConfigSchema>;
 export class ConfigError extends Error {}
 
 export function parseConfig(raw: unknown, source = "config"): Config {
+  // Your own `models` with the default roles: those still need the default aliases.
+  if (raw && typeof raw === "object" && "models" in raw && raw.models && typeof raw.models === "object" && !("roles" in raw)) {
+    raw = { ...raw, models: { ...DEFAULT_MODELS, ...raw.models } };
+  }
   const result = ConfigSchema.safeParse(raw);
   if (!result.success) {
     const lines = result.error.issues.map((i) => `  - ${i.path.join(".") || "(root)"}: ${i.message}`);

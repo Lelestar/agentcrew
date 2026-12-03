@@ -58,27 +58,36 @@ export interface CloseReport {
   error?: string;
 }
 
+/** How far back the scribe counts repeats: a mistake made once per session would never be seen twice otherwise. */
+const REPEAT_DAYS = 30;
+
 const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n)}…` : s);
 
-export function closePrompt(rolePrompt: string, ctx: { active: string[]; failures: FailureEntry[]; reviews: ReviewEntry[]; maxNew: number }): string {
+export function closePrompt(rolePrompt: string, ctx: { active: string[]; failures: FailureEntry[]; reviews: ReviewEntry[]; earlier?: { failures: FailureEntry[]; reviews: ReviewEntry[] }; maxNew: number }): string {
   const out = [rolePrompt.trim(), "", "---", "", "# Headless scribe pass (agentcrew close)", ""];
   out.push("These instructions replace any other output format above. Do not edit any file: agentcrew applies your answer.");
-  out.push(`- \`add\`: at most ${ctx.maxNew} new lessons, each one imperative, specific and checkable. Write the rule only (no date, no bullet).`);
-  out.push("- Add a lesson only for a mistake seen at least twice below, or one a reviewer turned into a LESSON. Skip one-off typos and environment problems.");
+  out.push(`- \`add\`: at most ${ctx.maxNew} new lessons, each one specific and checkable, in the form: when <situation>, do <action>, because <evidence>. Write the rule only (no date, no bullet).`);
+  out.push('- Add a lesson only for a mistake seen at least twice below, and at least once among the new entries. "Earlier entries" are there to count repeats. Skip typos and environment problems.');
   out.push("- Prefer sharpening an existing lesson: retire it and add the better wording. Never add a near-duplicate of an active lesson.");
-  out.push("- `retire`: numbers of active lessons that are wrong, superseded or duplicated ([] if none).");
+  out.push("- `retire`: numbers of active lessons that are wrong, superseded, duplicated or contradicted by a new one ([] if none).");
   out.push("- `notes`: one line on what you changed and why (or why nothing).");
   out.push("", "## Active lessons");
   if (ctx.active.length) ctx.active.forEach((l, i) => out.push(`${i + 1}. ${l}`));
   else out.push("(none yet)");
-  out.push("", "## Reviewer lessons (from REJECT reviews)");
-  if (ctx.reviews.length) for (const r of ctx.reviews) out.push(`- ${r.ts.slice(0, 10)} ${r.reviewer}: LESSON: ${r.lesson} (review: ${clip(r.summary, 200)})`);
+  const reviewLine = (r: ReviewEntry) => `- ${r.ts.slice(0, 10)} ${r.reviewer}: LESSON: ${r.lesson} (review: ${clip(r.summary, 200)})`;
+  out.push("", "## New reviewer lessons (from REJECT reviews)");
+  if (ctx.reviews.length) out.push(...ctx.reviews.map(reviewLine));
   else out.push("(none)");
-  out.push("", "## Failed commands (from the failure ledger)");
+  out.push("", "## New failed commands (from the failure ledger)");
   if (ctx.failures.length) {
     for (const f of ctx.failures) out.push(`- ${f.ts.slice(0, 16)} [${f.harness}] \`${clip(f.command, 200)}\` (${f.detection}): ${clip(f.output_tail.replace(/\s+/g, " "), 300)}`);
   } else {
     out.push("(none)");
+  }
+  const old = ctx.earlier;
+  if (old && old.failures.length + old.reviews.length) {
+    out.push("", `## Earlier entries (last ${REPEAT_DAYS} days, already closed)`, ...old.reviews.map(reviewLine));
+    for (const f of old.failures) out.push(`- ${f.ts.slice(0, 10)} \`${clip(f.command, 120)}\`: ${clip(f.output_tail.replace(/\s+/g, " "), 120)}`);
   }
   out.push("", "## Answer", 'Reply with one JSON object and nothing else: {"add": ["rule"], "retire": [2], "notes": "..."}');
   return out.join("\n");
@@ -98,9 +107,13 @@ export async function close(root: string, cfg: Config, opts: CloseOptions = {}):
     if (!(sinceMs > Date.parse(pendingFrom))) writeLastClose(root, now.toISOString());
   };
   const after = (ts: unknown) => typeof ts === "string" && Date.parse(ts) > sinceMs;
+  const before = (ts: unknown) => typeof ts === "string" && Date.parse(ts) <= sinceMs && Date.parse(ts) > now.getTime() - REPEAT_DAYS * 86_400_000;
 
-  const failures = readJsonl<FailureEntry>(failuresPath(root, cfg.memory.dir)).filter((f) => after(f.ts)).slice(-40);
-  const reviews = readJsonl<ReviewEntry>(reviewsPath(root, cfg.memory.dir)).filter((r) => after(r.ts) && r.verdict === "REJECT" && r.lesson);
+  const allFailures = readJsonl<FailureEntry>(failuresPath(root, cfg.memory.dir));
+  const allReviews = readJsonl<ReviewEntry>(reviewsPath(root, cfg.memory.dir)).filter((r) => r.verdict === "REJECT" && r.lesson);
+  const failures = allFailures.filter((f) => after(f.ts)).slice(-40);
+  const reviews = allReviews.filter((r) => after(r.ts));
+  const earlier = { failures: allFailures.filter((f) => before(f.ts)).slice(-40), reviews: allReviews.filter((r) => before(r.ts)).slice(-20) };
   const report: CloseReport = { status: "nothing", since, inputs: { failures: failures.length, reviewLessons: reviews.length }, added: [], retired: [] };
   if (!failures.length && !reviews.length) {
     if (!opts.dryRun) markClosed();
@@ -116,7 +129,7 @@ export async function close(root: string, cfg: Config, opts: CloseOptions = {}):
   const outcome = await runHeadless<Answer>(
     cfg,
     scribe,
-    { cwd: root, prompt: closePrompt(role.prompt, { active, failures, reviews, maxNew: cfg.memory.max_new_per_run }), model, effort, schema: CLOSE_JSON_SCHEMA, tools: "none" },
+    { cwd: root, prompt: closePrompt(role.prompt, { active, failures, reviews, earlier, maxNew: cfg.memory.max_new_per_run }), model, effort, schema: CLOSE_JSON_SCHEMA, tools: "none" },
     (v) => AnswerSchema.parse(v),
     cfg.close.timeout_s * 1000,
   );

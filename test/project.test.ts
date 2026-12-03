@@ -36,7 +36,7 @@ describe("init + sync", () => {
   it("generates native files for both harnesses", () => {
     const root = makeProject();
     const worker = splitFrontmatter(read(root, ".claude/agents/worker.md"));
-    expect(worker.data).toMatchObject({ name: "worker", model: "haiku", effort: "low", isolation: "worktree" });
+    expect(worker.data).toMatchObject({ name: "worker", model: "sonnet", effort: "medium", isolation: "worktree" });
     expect(worker.body).toContain("`npm test`");
     const critic = splitFrontmatter(read(root, ".claude/agents/critic.md"));
     expect(critic.data.tools).toBe("Read, Grep, Glob, Bash, PowerShell");

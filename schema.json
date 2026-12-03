@@ -41,6 +41,14 @@
           "claude-code": "opus",
           "effort": "high"
         },
+        "quick": {
+          "claude-code": "opus",
+          "effort": "low"
+        },
+        "mid": {
+          "claude-code": "sonnet",
+          "effort": "medium"
+        },
         "cheap": {
           "claude-code": "haiku",
           "effort": "low"
@@ -83,7 +91,7 @@
       "default": {
         "router": {
           "mode": "headless",
-          "model": "cheap",
+          "model": "quick",
           "access": "readonly"
         },
         "lead": {
@@ -93,7 +101,7 @@
           "max_files": 1
         },
         "worker": {
-          "model": "cheap",
+          "model": "mid",
           "access": "edit",
           "isolation": "worktree",
           "parallel": 3

@@ -21,7 +21,7 @@ agentcrew run "…" --harness codex             # lead on Codex
 
 ## Steps
 
-1. **Router.** A cheap model, read-only, classifies the request: `question`, `fix` or `feature`.
+1. **Router.** A strong model at low effort, read-only, classifies the request: `question`, `fix` or `feature`.
 2. **Question.** The lead answers from the code and nothing changes.
 3. **Briefs.** For a feature, the lead reads the code and the team lessons, then writes one brief per worker:
    - the goal;
@@ -77,9 +77,9 @@ A run costs one agent session per step, so a feature with three briefs and one f
 
 | Role | Default | Used for |
 |---|---|---|
-| `router` | `cheap`, read-only, `mode: headless` | Step 1. Without it, the lead routes, at low effort. |
+| `router` | `quick` (strong model, low effort), read-only, `mode: headless` | Step 1. Without it, the lead routes, at low effort. |
 | `lead` | `strong`, `mode: main` | Briefs, integration, fixes nobody owns, answers. |
-| `worker` | `cheap` | Briefs and their fixes. |
+| `worker` | `mid` | Briefs and their fixes. |
 | `critic` | `strong`, `harness: other` | The review, on the provider the workers are not on. |
 | `scribe` | `cheap` | The closing pass. |
 

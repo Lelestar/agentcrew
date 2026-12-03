@@ -4,9 +4,10 @@ import { parse as parseToml } from "smol-toml";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { close } from "../src/commands/close.js";
 import { lessonStats, planRetire, retireLessons } from "../src/commands/lessons.js";
-import { review } from "../src/commands/review.js";
+import { formatReview, review } from "../src/commands/review.js";
 import { loadConfig, parseConfig } from "../src/core/config.js";
 import { extractJson } from "../src/core/headless.js";
+import { readLastReject } from "../src/core/state.js";
 import { editLessons, parseLessons, readJsonl, type ReviewEntry } from "../src/core/memory.js";
 import { runHook } from "../src/hooks/run.js";
 import { diffForReview, statusEntries } from "../src/core/git.js";
@@ -139,6 +140,44 @@ describe("agentcrew review", { timeout: 60_000 }, () => {
     expect(cli.prompt("codex")).toContain("The request behind this change was not given");
   });
 
+  it("reminds the reviewer of its last REJECT of the same change, until it accepts", async () => {
+    const root = makeProject();
+    const cli = fakeClis();
+    const cfg = loadConfig(root);
+    writeFileSync(join(root, "a.js"), "1\n");
+    const issue = { file: "a.js", line: 1, problem: "No test.", fix: "a test for a.js" };
+    const verdict = (v: string) => answer({ verdict: v, summary: "First summary", issues: v === "REJECT" ? [issue] : [], lesson: null, lessons_relevant: [] });
+    const again = async () => {
+      await review(root, cfg, { env: NO_HARNESS_ENV });
+      return cli.prompt("codex").includes("Your previous review: REJECT");
+    };
+    verdict("REJECT");
+    expect(await again()).toBe(false);
+    verdict("ACCEPT");
+    expect(await again()).toBe(true);
+    expect(cli.prompt("codex")).toContain("1. a.js:1 — No test. Expected: a test for a.js");
+    expect(readLastReject(root, "any")).toBeUndefined();
+    verdict("REJECT");
+    expect(await again()).toBe(false); // accepted meanwhile
+    git(root, "add", "-A");
+    git(root, "commit", "-qm", "a");
+    writeFileSync(join(root, "b.js"), "1\n");
+    expect(await again()).toBe(false); // another change
+  });
+
+  it("counts the fix rounds and says when to stop", async () => {
+    const root = makeProject();
+    fakeClis();
+    const cfg = loadConfig(root); // 2 fix rounds
+    writeFileSync(join(root, "a.js"), "1\n");
+    answer({ verdict: "REJECT", summary: "s", issues: [], lesson: null, lessons_relevant: [] });
+    const last = async () => formatReview(await review(root, cfg, { env: NO_HARNESS_ENV }), cfg, (h) => h);
+    expect(await last()).toContain("fix round 1 of 2");
+    expect(await last()).toContain("fix round 2 of 2");
+    expect(await last()).toContain("STOP: still rejected after 2 fix round(s)");
+    expect(await last()).toContain("fix round 1 of 2"); // the human said to go on
+  });
+
   it("asks Claude Code from a Codex session, read-only tools", async () => {
     const root = makeProject();
     const cli = fakeClis();
@@ -234,6 +273,16 @@ describe("agentcrew close", { timeout: 60_000 }, () => {
 
     // The same inputs are not processed twice.
     expect((await close(root, cfg, { env: NO_HARNESS_ENV })).status).toBe("nothing");
+
+    // But they count as repeats next time.
+    const later = new Date(Date.now() + 86_400_000);
+    writeFileSync(join(root, "team/failures.jsonl"), `${read(root, "team/failures.jsonl")}${JSON.stringify({ ts: later.toISOString(), harness: "codex", command: "npm run new", detection: "exit-code", output_tail: "x" })}\n`);
+    await close(root, cfg, { env: NO_HARNESS_ENV, now: new Date(later.getTime() + 1000) });
+    const [fresh, earlier] = cli.prompt("claude").split("## Earlier entries");
+    expect(fresh).toContain("npm run new");
+    expect(fresh).not.toContain("npm run nope");
+    expect(earlier).toContain("npm run nope");
+    expect(earlier).toContain("LESSON: Run npm run to list scripts first");
   });
 });
 

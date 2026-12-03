@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.7.0
+
+Closer to the method:
+
+- The critic remembers its last REJECT: the next review of the same change first checks those points instead of starting over. `review` counts the fix rounds and says when to stop; it was only an instruction, and leads went past it. Leads are told to pass on the human's request without adding requirements (new projects; copy the two sentences about "done means" from `templates/crew/roles/lead.md` into yours). Run `agentcrew sync` to update the critic subagents.
+- The critic rejects only what the author of the request would send back. In a real exam it kept rejecting a `slugify` over Thai tone marks.
+- After the last fix round, `review` tells the lead to bring the work into the main checkout. It could stay in a worker's worktree.
+- The scribe counts repeats over 30 days. A mistake made once per session used to look like a one-off every time. A reviewer's lesson now needs a second occurrence too. Lessons read "when <situation>, do <action>, because <evidence>".
+- New projects get workers on a mid-tier model and a router on the strong model at low effort (both were on the cheapest one). To do the same in an existing project, copy the `quick` and `mid` aliases from [configuration](docs/configuration.md#models-and-roles).
+- A tuning proposal names the weakest role, which it should help, and the golden tasks that should score higher.
+
 ## 0.6.0
 
 An exam that measures:

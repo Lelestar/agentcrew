@@ -1,11 +1,12 @@
 import { z } from "zod";
 import type { Usage } from "../adapters/types.js";
 import { type Config, ConfigError, detectCurrentHarness, HARNESS_IDS, type HarnessId, resolveRoleHarness } from "../core/config.js";
-import { diffForReview, type ReviewDiff, requireGitRepo } from "../core/git.js";
+import { diffForReview, git, type ReviewDiff, requireGitRepo } from "../core/git.js";
 import { roleModel, runHeadless } from "../core/headless.js";
 import { appendReview, readLessons } from "../core/memory.js";
 import { formatProofFailure, type ProofResult, runProofs } from "../core/proof.js";
 import { loadTeam } from "../core/roles.js";
+import { type LastReject, readLastReject, writeLastReject } from "../core/state.js";
 import { runtimePaths } from "../hooks/handlers.js";
 
 const IssueSchema = z.object({
@@ -70,6 +71,8 @@ export interface ReviewReport {
   model?: string;
   summary: string;
   issues: ReviewIssue[];
+  /** REJECTs in a row on this change, this one included. */
+  round?: number;
   lesson?: string;
   proofs: ProofResult[];
   error?: string;
@@ -88,7 +91,7 @@ function pickReviewer(cfg: Config, roleName: string, via: string | undefined, en
   return { reviewer: resolveRoleHarness(cfg.roles[roleName]!, cfg, from ?? cfg.lead_harness), from };
 }
 
-export function reviewPrompt(rolePrompt: string, ctx: { proofs: ProofResult[]; skipped: boolean; lessons: string[]; diff: ReviewDiff; request?: string }): string {
+export function reviewPrompt(rolePrompt: string, ctx: { proofs: ProofResult[]; skipped: boolean; lessons: string[]; diff: ReviewDiff; request?: string; previous?: LastReject }): string {
   const request = ctx.request?.trim();
   const out: string[] = [rolePrompt.trim(), "", "---", "", "# Headless review (agentcrew review)", ""];
   out.push("These instructions replace any other answer format above.");
@@ -102,14 +105,19 @@ export function reviewPrompt(rolePrompt: string, ctx: { proofs: ProofResult[]; s
     );
   } else out.push("- The request behind this change was not given: judge the change on its own.");
   out.push(
-    "- REJECT only for real problems: a bug on inputs the code can realistically get, a requirement not met, missing or weakened tests, a claim the code does not support.",
+    "- REJECT only for real problems: a bug on inputs the code can realistically get, a requirement not met, missing or weakened tests, a claim the code does not support. Read the request as its author most likely meant it, and ask for each problem: would they send the work back for this? If not, put it in the summary and ACCEPT.",
   );
   out.push(
-    "- Not reasons to reject: style preferences, and edge cases outside the realistic input range (extreme numeric values, hypothetical misuse) unless the change is about them. Mention those in the summary instead.",
+    "- Not reasons to reject: a test that checks the right behaviour with another input than the request's example, style preferences, and edge cases outside the realistic input range (extreme numeric values, writing systems the request does not mention, hypothetical misuse) unless the change is about them. Mention those in the summary instead.",
   );
   out.push(
     "- On REJECT, list the issues with `file`, `line` (or null) and the expected result as `fix`, and give one reusable `lesson` that would have prevented the main issue. On ACCEPT, `issues` is [] and `lesson` is null.",
   );
+  if (ctx.previous) {
+    out.push(
+      "- You already rejected an earlier version of this change (see \"Your previous review\"). Check first that each of its points is fixed. Then look for problems the fixes brought in. Anything else you let pass last time is a reason to reject only if it is a bug or a missing requirement. If that review is about another change, ignore it.",
+    );
+  }
   if (ctx.lessons.length) {
     out.push("- `lessons_relevant`: the numbers of the team lessons below that apply to this change, whether it follows or breaks them ([] if none).");
     out.push("", "## Team lessons");
@@ -120,6 +128,10 @@ export function reviewPrompt(rolePrompt: string, ctx: { proofs: ProofResult[]; s
   out.push("", "## Answer", "Reply with one JSON object and nothing else:");
   out.push('{"verdict": "ACCEPT" | "REJECT", "summary": "one or two sentences", "issues": [{"file": "path", "line": 12, "problem": "...", "fix": "..."}], "lesson": "rule" | null, "lessons_relevant": [1, 3]}');
   if (request) out.push("", "## Request", request);
+  if (ctx.previous) {
+    out.push("", "## Your previous review: REJECT", ctx.previous.summary);
+    ctx.previous.issues.forEach((i, n) => out.push(`${n + 1}. ${i.file}${i.line ? `:${i.line}` : ""} — ${i.problem} Expected: ${i.fix}`));
+  }
   out.push("", `## Change (vs ${ctx.diff.base}; files: ${ctx.diff.files.join(", ")})`);
   if (ctx.diff.truncated) out.push("The diff is cut: read the listed files yourself for the rest.");
   out.push("```diff", ctx.diff.text, "```");
@@ -166,10 +178,12 @@ export async function review(root: string, cfg: Config, opts: ReviewOptions = {}
   const role = loadTeam(root, cfg).roles.find((r) => r.name === roleName)!;
   const lessons = readLessons(root, cfg.memory.dir).active.slice(-cfg.memory.max_active_lessons).map((l) => l.text);
   const { model, effort } = roleModel(cfg, roleName, reviewer);
+  const base = git(root, ["rev-parse", "--verify", "--quiet", `${opts.base ?? "HEAD"}^{commit}`]).out.trim();
+  const previous = readLastReject(root, base);
   const outcome = await runHeadless<Answer>(
     cfg,
     reviewer,
-    { cwd: root, prompt: reviewPrompt(role.prompt, { proofs, skipped, lessons, diff, request: opts.request }), model, effort, schema: REVIEW_JSON_SCHEMA, tools: "readonly" },
+    { cwd: root, prompt: reviewPrompt(role.prompt, { proofs, skipped, lessons, diff, request: opts.request, previous }), model, effort, schema: REVIEW_JSON_SCHEMA, tools: "readonly" },
     (v) => AnswerSchema.parse(v),
     cfg.review.timeout_s * 1000,
   );
@@ -178,6 +192,9 @@ export async function review(root: string, cfg: Config, opts: ReviewOptions = {}
 
   const a = outcome.value;
   const lesson = a.verdict === "REJECT" && a.lesson?.trim() ? a.lesson.trim() : undefined;
+  // Past the last fix round the human took over: what comes next is a new series.
+  const round = previous && previous.round <= cfg.loops.fix_rounds ? previous.round + 1 : 1;
+  writeLastReject(root, a.verdict === "REJECT" ? { base, ts: now(), round, ...(opts.request ? { request: opts.request } : {}), summary: a.summary, issues: a.issues } : undefined);
   appendReview(root, cfg.memory.dir, {
     ts: now(),
     reviewer,
@@ -190,7 +207,7 @@ export async function review(root: string, cfg: Config, opts: ReviewOptions = {}
     ...(lesson ? { lesson } : {}),
     lessons_relevant: [...new Set(a.lessons_relevant)].map((n) => lessons[n - 1]).filter((l): l is string => !!l),
   });
-  return { verdict: a.verdict, source: "model", reviewer, model, summary: a.summary, issues: a.verdict === "REJECT" ? a.issues : [], lesson, proofs, ...spent };
+  return { verdict: a.verdict, source: "model", reviewer, model, summary: a.summary, issues: a.verdict === "REJECT" ? a.issues : [], ...(a.verdict === "REJECT" ? { round } : {}), lesson, proofs, ...spent };
 }
 
 export function formatReview(r: ReviewReport, cfg: Config, displayName: (h: HarnessId) => string): string {
@@ -206,7 +223,10 @@ export function formatReview(r: ReviewReport, cfg: Config, displayName: (h: Harn
   }
   if (r.lesson) out.push("", `LESSON: ${r.lesson}`);
   out.push("");
-  if (r.verdict === "REJECT") out.push(`Fix the points above, then run the review again (at most ${cfg.loops.fix_rounds} fix rounds, then ask the human).`);
+  const max = cfg.loops.fix_rounds;
+  if (r.round && r.round > max) out.push(`STOP: still rejected after ${max} fix round(s). Do not fix or review again. Make sure the work is in the project's main checkout (bring it over if it is still in a worker's worktree), then give the human the open points above.`);
+  else if (r.round) out.push(`Fix the points above, then run the review again with the same request (fix round ${r.round} of ${max}, then the human decides).`);
+  else if (r.verdict === "REJECT") out.push("Make the proof commands pass, then run the review again.");
   out.push(`Recorded in ${cfg.memory.dir}/reviews.jsonl.`);
   return out.join("\n");
 }

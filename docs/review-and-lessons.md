@@ -15,6 +15,8 @@ agentcrew review --json              # machine-readable report
 2. It sends the diff, the request if you gave one, the critic prompt and the active lessons to the reviewer CLI, headless and read-only (`claude -p` or `codex exec -s read-only`).
 3. It prints ACCEPT or REJECT, with numbered fixes (`file:line`) and a LESSON on REJECT, and appends the verdict to `team/reviews.jsonl`.
 
+After a REJECT, the next review of the same change gets the previous points, so the critic first checks they are fixed instead of starting over.
+
 Exit code: 0 ACCEPT, 1 REJECT, 2 the review could not run (CLI missing, not logged in, timeout). On exit 2 nothing is recorded.
 
 You rarely run it by hand. When the critic role has `harness: other`, the generated critic subagent runs it. A lead that asks "have the critic review it" therefore gets a cross-model review, and fixes the code after each REJECT for at most `loops.fix_rounds` rounds before handing back to you.
@@ -30,7 +32,7 @@ agentcrew close              # since the last close (default: the last 7 days)
 agentcrew close --dry-run    # show the result, write nothing
 ```
 
-It reads the failed commands and reviewer lessons since the last close. With a later `--since`, the entries it skips stay for the next close. It asks the scribe role for at most `memory.max_new_per_run` new lessons, and to retire duplicates. Then it writes `team/lessons.md` and a `team/changelog.md` line with the command to revert.
+It reads the failed commands and reviewer lessons since the last close. With a later `--since`, the entries it skips stay for the next close. It asks the scribe role for at most `memory.max_new_per_run` new lessons, for mistakes made at least twice in the last 30 days, and to retire duplicates. Then it writes `team/lessons.md` and a `team/changelog.md` line with the command to revert.
 
 Lessons apply to the next sessions straight away, but nothing is committed: check `git diff team/` and revert what you do not want.
 

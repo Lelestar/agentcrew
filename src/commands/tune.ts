@@ -58,6 +58,9 @@ export interface Proposal {
   problem: string;
   change: string;
   expected: string;
+  /** The role it should help, and the golden tasks that should score higher. */
+  role?: string;
+  tasks?: string[];
   files: TeamFile[];
   /** Each file as the proposal changed it (null = did not exist), to merge it with later edits. */
   original?: Record<string, string | null>;
@@ -74,6 +77,8 @@ const AnswerSchema = z.object({
   problem: z.string(),
   change: z.string(),
   expected: z.string(),
+  role: z.string().default(""),
+  tasks: z.array(z.string()).default([]),
   files: z.array(z.object({ path: z.string().min(1), content: z.string() })).max(3),
 });
 type Answer = z.infer<typeof AnswerSchema>;
@@ -81,12 +86,14 @@ type Answer = z.infer<typeof AnswerSchema>;
 export const PROPOSAL_JSON_SCHEMA = {
   type: "object",
   additionalProperties: false,
-  required: ["title", "problem", "change", "expected", "files"],
+  required: ["title", "problem", "change", "expected", "role", "tasks", "files"],
   properties: {
     title: { type: "string" },
     problem: { type: "string" },
     change: { type: "string" },
     expected: { type: "string" },
+    role: { type: "string" },
+    tasks: { type: "array", items: { type: "string" } },
     files: {
       type: "array",
       items: { type: "object", additionalProperties: false, required: ["path", "content"], properties: { path: { type: "string" }, content: { type: "string" } } },
@@ -280,12 +287,13 @@ export function proposePrompt(rolePrompt: string, ctx: { evidence: string; teamF
     "- You see where the exam loses points and why in one word, never its checklists. Improve how the team works in general, not its answers to these tasks.",
     "- The exam's grader keeps its model: to change the model or effort of a role that shares its alias, add another alias under `models` and point the role to it.",
     "- Ground it in the evidence below: a kind of failure that repeats in the exam, a repeated review lesson, a command that keeps failing, a run that needed many rounds. Say which in `problem`.",
+    "- Find the weakest role first: the one behind the most failed items and REJECTs. Aim the change at it and name it in `role`.",
     "- One idea, at most 3 files. Examples: sharpen a role prompt, add or fix a skill, move a role to another model alias or effort, reword or retire lessons, change workers' parallelism or run.max_briefs.",
     `- Only these files: \`${ctx.configPath}\`, \`.crew/roles/<role>.md\`, \`.crew/skills/<name>/…\`, \`${ctx.memoryDir}/lessons.md\`. Never the exam: golden tasks, the grader, proof commands, guardrails, eval, review or tuning settings.`,
     "- `files`: the full new content of each changed file (not a diff). Keep everything you do not mean to change exactly as it is.",
     "- Do not repeat an earlier proposal that was dropped, unless the evidence changed.",
     "- If nothing in the evidence justifies a change, answer with `files: []` and say why in `problem`.",
-    "- `expected`: which number should move (score, rounds to ACCEPT, tokens per task) and why.",
+    "- `expected`: which number should move (score, rounds to ACCEPT, tokens per task) and why. `tasks`: the golden tasks that should score higher, by name ([] when the change is about cost).",
     "",
     ctx.evidence,
     "",
@@ -293,7 +301,7 @@ export function proposePrompt(rolePrompt: string, ctx: { evidence: string; teamF
   ];
   for (const f of ctx.teamFiles) out.push("", `## ${f.path}`, "```", f.content.trimEnd(), "```");
   if (ctx.skills.length) out.push("", `Skills (read them if needed): ${ctx.skills.join(", ")}`);
-  out.push("", "# Answer", "Reply with one JSON object and nothing else:", '{"title": "...", "problem": "...", "change": "...", "expected": "...", "files": [{"path": ".crew/roles/worker.md", "content": "..."}]}');
+  out.push("", "# Answer", "Reply with one JSON object and nothing else:", '{"title": "...", "problem": "...", "change": "...", "expected": "...", "role": "worker", "tasks": ["task-name"], "files": [{"path": ".crew/roles/worker.md", "content": "..."}]}');
   return out.join("\n");
 }
 
@@ -370,6 +378,8 @@ export async function propose(root: string, cfg: Config, opts: ProposeOptions = 
     problem: a.problem,
     change: a.change,
     expected: a.expected,
+    ...(a.role ? { role: a.role } : {}),
+    ...(a.tasks.length ? { tasks: a.tasks } : {}),
     files: changed,
     original: Object.fromEntries(changed.map((f) => [f.path, onDisk(root, f.path)])),
     proposer: { harness, ...(model ? { model } : {}) },
@@ -429,6 +439,8 @@ export function proposalMarkdown(root: string, p: Proposal): string {
     "",
     "## Expected effect",
     p.expected,
+    ...(p.role ? [`- Role it should help: ${p.role}`] : []),
+    ...(p.tasks?.length ? [`- Golden tasks that should score higher: ${p.tasks.join(", ")}`] : []),
   ];
   if (p.ab) {
     const { baseline, proposal } = p.ab;
