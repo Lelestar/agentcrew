@@ -34,6 +34,11 @@ It reads the failed commands and reviewer lessons since the last close. With a l
 
 Lessons apply to the next sessions straight away, but nothing is committed: check `git diff team/` and revert what you do not want.
 
+```sh
+agentcrew revert                         # the latest changes to the team
+agentcrew revert close-20261203-101500   # undo one, also after a commit; later changes are kept
+```
+
 ## `agentcrew lessons`
 
 ```sh

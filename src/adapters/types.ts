@@ -43,12 +43,13 @@ export interface HeadlessRequest {
   schema?: Record<string, unknown>;
   /**
    * none = no tools at all; readonly = may read the project (Codex: read-only sandbox);
+   * verify = readonly, plus shell commands to check things. Only for throwaway copies: a command can write files.
    * edit = works on the project like a normal session (Claude Code: edits accepted; Codex: workspace-write sandbox).
    */
-  tools: "none" | "readonly" | "edit";
+  tools: "none" | "readonly" | "verify" | "edit";
   /** edit only: allow shell commands without asking (Claude Code; Codex runs them in its sandbox anyway). */
   allowShell?: boolean;
-  /** edit only, Codex: no sandbox at all (danger-full-access). */
+  /** edit and verify, Codex: no sandbox at all (danger-full-access). */
   fullAccess?: boolean;
   /** Codex: load the project's hooks even though the folder is not a trusted project (eval worktrees). */
   trustProjectHooks?: boolean;
@@ -73,6 +74,8 @@ export interface Usage {
   tokens_cached: number;
   /** Output tokens, reasoning included. */
   tokens_out: number;
-  /** Claude Code's estimate at API prices, also when the session runs on a subscription. Codex reports none. */
+  /** Claude Code's estimate at API prices, also when the session runs on a subscription. Codex: from `prices` in the config. */
   cost_usd?: number;
+  /** New input + output tokens that `cost_usd` does not cover, because the model has no known price. */
+  unpriced?: number;
 }

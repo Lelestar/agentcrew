@@ -83,6 +83,13 @@ export const ConfigSchema = z
     models: z.record(z.string(), ModelAliasSchema).default(DEFAULT_MODELS).describe("Model aliases → real models per harness."),
     roles: z.record(z.string().regex(/^[a-z][a-z0-9-]*$/, "role names: lowercase letters, digits, dashes"), RoleSchema).default(DEFAULT_ROLES as never),
     proof: z.array(ProofCommandSchema).default([]).describe("Commands that prove the work is done. Run by the Stop hook."),
+    prices: z
+      .record(
+        z.string(),
+        z.object({ input: z.number().nonnegative(), cached: z.number().nonnegative().default(0), output: z.number().nonnegative() }).strict(),
+      )
+      .default({})
+      .describe("USD per million tokens, by model id. Needed for Codex models, which report no cost: without it, `tune` can only compare their tokens."),
     binaries: z
       .object({ "claude-code": z.string().min(1).optional(), codex: z.string().min(1).optional() })
       .strict()
@@ -198,7 +205,19 @@ export const ConfigSchema = z
               .number()
               .nonnegative()
               .default(0.1)
-              .describe("A proposal is kept only if the exam score goes up and the tokens per task grow by at most this share (0.1 = 10 %)."),
+              .describe("A proposal is kept only if the exam score goes up and the cost per task grows by at most this share (0.1 = 10 %)."),
+            min_saving: z
+              .number()
+              .positive()
+              .max(1)
+              .default(0.2)
+              .describe("A proposal that raises no score is still kept if it cuts the cost per task by at least this share, with no task scoring lower over at least 10 comparisons (0.2 = 20 %). 1 = never."),
+            max_luck: z
+              .number()
+              .positive()
+              .max(1)
+              .default(0.1)
+              .describe("A higher score counts only if luck alone would give such a gain at most this often (0.1 = 1 time in 10). 1 = any higher score counts."),
             role: z.string().default("lead").describe("Role whose prompt and model write the proposal (`agentcrew propose`)."),
             timeout_s: z.number().int().positive().default(900).describe("Time limit for writing a proposal."),
             repeat: z.number().int().positive().default(1).describe("Runs of the exam per side in `agentcrew tune`. More runs, less noise, more cost."),

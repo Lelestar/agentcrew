@@ -23,6 +23,7 @@ base: <commit just before the real change was made>
 ```
 
 - `base` makes the task start from the code as it was before the change (find it with `git log`).
+- If today's proof commands do not work on code that old, add `proof: [<command>]` under `base`.
 - Items must be verifiable by the grader without guessing. Never write the solution in the file.
 - The agent never sees the checklist: put everything it needs to know in Task and Context.
 

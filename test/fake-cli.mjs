@@ -11,7 +11,8 @@ const args = process.argv.slice(2);
 const prompt = readFileSync(0, "utf8");
 const log = process.env.FAKE_LOG_DIR;
 const kind = args[0] === "exec" ? "codex" : "claude";
-const edit = args.includes("acceptEdits") || args.includes("workspace-write");
+// The grader also runs in workspace-write, to run commands, but it must answer with JSON.
+const edit = args.includes("acceptEdits") || (args.includes("workspace-write") && !args.includes("--output-schema"));
 const key = edit ? `${kind}-edit` : kind;
 const rules = process.env.FAKE_SCRIPT ? JSON.parse(process.env.FAKE_SCRIPT) : [];
 const rule = rules.find(

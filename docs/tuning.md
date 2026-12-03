@@ -3,20 +3,22 @@
 The third loop of [the method](https://x.com/N01ennn/status/2126759995866014141). Once a week, the team proposes **one** change to itself. The change is tested against the current team on the golden-task exam, and kept only if it makes the team better without making it much more expensive.
 
 ```sh
-agentcrew propose     # one proposal in team/proposals/, not applied
-agentcrew tune        # A/B exam: current team vs the proposal; keeps it or drops it
+agentcrew propose            # one proposal in team/proposals/, not applied
+                             # you read it, then one of:
+agentcrew tune               # A/B exam: current team vs the proposal; keeps it or drops it
+agentcrew propose --reject   # turn it down, no exam
 ```
 
 ## `agentcrew propose`
 
 The proposer works from evidence (by default the lead role, see `loops.tuning.role`). It reads:
-- the scoreboard and the failed checklist items of the latest exams;
+- the scoreboard, and for the latest exams which items failed and why in one word ("missing", "wrong", "untested"…), never their text: a change written from the checklist would teach the answers;
 - the REJECT reviews and their lessons;
 - the commands that keep failing;
 - the latest `agentcrew run` reports;
 - the team changelog and earlier proposals.
 
-It also reads the current team files: the config, the role prompts, the skills and the lessons. From all this it writes one change, with the problem it addresses and the number it should move.
+It also reads the current team files: the config, the role prompts, the skills and the lessons. It works in a copy of the project without the exam. From all this it writes one change, with the problem it addresses and the number it should move.
 
 A proposal may change only team files:
 - `crew.config.yaml`: models, efforts, roles, parallelism, budgets;
@@ -25,8 +27,8 @@ A proposal may change only team files:
 - `team/lessons.md`.
 
 It may never change the exam or its safety net:
-- golden tasks, the grader and its prompt, proof commands;
-- guardrails, eval, review, memory and tuning settings;
+- golden tasks, the grader with its prompt and model, proof commands;
+- the critic's provider, guardrails, prices, and eval, review, memory and tuning settings;
 - what agents may do without a human: the `headless` section (sandbox, shell) and the hooks. Only the number of lessons the hooks inject may change.
 
 agentcrew checks this and refuses such a proposal.
@@ -45,20 +47,31 @@ agentcrew tune --no-apply             # decide, but do not apply
 
 `tune` runs the exam twice: once with the current team (baseline), once with the proposal on top. Both use the same tasks and harness, and the same grader and proof commands, which always come from your project. The proposal only changes the team taking the exam, in its throwaway worktrees.
 
-**The rule**: the proposal is kept only if the exam score goes up, and tokens per task grow by at most `loops.tuning.max_cost_increase` (10 %).
+**The rule**: the proposal is kept only if
+- the exam score goes up, and luck alone would give such a gain at most 1 time in 10 (`loops.tuning.max_luck`);
+- the cost per task grows by at most `loops.tuning.max_cost_increase` (10 %).
 
-A kept proposal is written into your working tree, the native files are synced, and `team/changelog.md` gets a line with the scores and how to revert it. Nothing is committed: review `git diff`, then commit. You keep the merge. A dropped proposal changes nothing. Both sides get a row in `team/scoreboard.md`, and the proposal file gets the A/B result.
+One exception, for a team that already passes nearly everything: a proposal is also kept if no task scores lower over at least 10 comparisons (tasks × repeats) and the cost per task drops by at least `loops.tuning.min_saving` (20 %). `min_saving: 1` turns this off.
+
+The cost is in dollars at API prices. Codex reports tokens only: give its models a price under `prices` in the config. Without one, its tokens must stay within the limit instead, and a proposal may not move a role to or from that model.
+
+```yaml
+prices:   # USD per million tokens
+  <codex-model-id>: { input: 1.25, cached: 0.125, output: 10 }   # example numbers
+```
+
+A kept proposal is merged into your working tree, the native files are synced, and `team/changelog.md` gets a line with the scores and how to revert it. Nothing is committed: review `git diff`, then commit. You keep the merge. `agentcrew revert <proposal>` takes it out again, also after a commit. A dropped proposal changes nothing but is noted in the changelog. Both sides get a row in `team/scoreboard.md`, and the proposal file gets the A/B result.
 
 Use `--runner` (or `loops.tuning.runner: true`) when the change is about workers, briefs or the critic. A plain exam runs only the lead session.
 
 ## Noise and cost
 
-One exam per side is noisy: the same team can score differently on two runs. With few golden tasks, a one-point difference may be luck. `--repeat` (or `loops.tuning.repeat`) runs each side several times and compares the averages. That is more reliable, and it costs proportionally more.
+One exam per side is noisy: the same team can score differently on two runs. `tune` therefore compares the two sides task by task and asks how often luck alone would give such a gain. A small gain on few tasks is dropped as luck. `--repeat` (or `loops.tuning.repeat`) runs each side several times: smaller gains become visible, and it costs proportionally more. You need at least 4 tasks × repeats; with fewer, `tune` refuses to start.
 
-The rule only looks at the score. A change that keeps the score and cuts the cost is dropped. So once the team scores 10/10 on every task, nothing can be kept any more: that is the signal to add harder golden tasks.
+Once the team scores 10/10 on every task, only savings can be kept: that is the signal to add harder golden tasks.
 
 A tune costs two full exams per repeat. With 10 golden tasks and the whole graph, expect an hour or more and a noticeable share of your subscription limits.
 
 ## Scheduling
 
-agentcrew does not schedule anything itself. `agentcrew propose --print-schedule` prints a cron line and a Windows Task Scheduler command that run `propose` then `tune` every Monday. The machine needs the harness CLIs installed and logged in.
+agentcrew does not schedule anything itself. `agentcrew propose --print-schedule` prints a cron line and a PowerShell command that write a proposal every Monday. Reading it and running `tune` stays with you. The machine needs the harness CLIs installed and logged in.

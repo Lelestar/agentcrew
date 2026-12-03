@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSyncSafe } from "./proc.js";
 
@@ -9,8 +10,8 @@ import { spawnSyncSafe } from "./proc.js";
  */
 const NEUTRAL_CONFIG = ["core.quotepath=off", "diff.noprefix=false", "diff.mnemonicPrefix=false", "commit.gpgsign=false"].flatMap((c) => ["-c", c]);
 
-export function git(cwd: string, args: string[]): { ok: boolean; out: string; err: string; spawnError?: string } {
-  const r = spawnSyncSafe("git", [...NEUTRAL_CONFIG, ...args], { cwd, encoding: "utf8", windowsHide: true, maxBuffer: 64 * 1024 * 1024 });
+export function git(cwd: string, args: string[], env?: NodeJS.ProcessEnv): { ok: boolean; out: string; err: string; spawnError?: string } {
+  const r = spawnSyncSafe("git", [...NEUTRAL_CONFIG, ...args], { cwd, encoding: "utf8", windowsHide: true, maxBuffer: 64 * 1024 * 1024, ...(env ? { env: { ...process.env, ...env } } : {}) });
   return { ok: r.status === 0, out: r.stdout ?? "", err: (r.stderr ?? "").trim(), ...(r.error ? { spawnError: r.error.message } : {}) };
 }
 
@@ -90,6 +91,24 @@ export function workingTreeFingerprint(cwd: string, ignore: readonly string[] = 
     }
   }
   return hash.digest("hex");
+}
+
+/**
+ * Three-way merge of a small text file: what `next` changed from `base`, applied to `current`.
+ * Undefined when both changed the same lines.
+ */
+export function mergeText(current: string, base: string, next: string): string | undefined {
+  const [c, b, n] = [current, base, next].map((s) => s.replace(/\r\n/g, "\n")) as [string, string, string];
+  if (c === b || c === n) return n;
+  if (n === b) return c;
+  const dir = mkdtempSync(join(tmpdir(), "agentcrew-merge-"));
+  try {
+    for (const [name, text] of [["current", c], ["base", b], ["next", n]] as const) writeFileSync(join(dir, name), text);
+    const r = git(dir, ["merge-file", "-p", "current", "base", "next"]);
+    return r.ok ? r.out : undefined;
+  } finally {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
+  }
 }
 
 const EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";

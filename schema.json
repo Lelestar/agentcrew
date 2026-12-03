@@ -226,6 +226,37 @@
         ]
       }
     },
+    "prices": {
+      "default": {},
+      "description": "USD per million tokens, by model id. Needed for Codex models, which report no cost: without it, `tune` can only compare their tokens.",
+      "type": "object",
+      "propertyNames": {
+        "type": "string"
+      },
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "input": {
+            "type": "number",
+            "minimum": 0
+          },
+          "cached": {
+            "default": 0,
+            "type": "number",
+            "minimum": 0
+          },
+          "output": {
+            "type": "number",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "input",
+          "output"
+        ],
+        "additionalProperties": false
+      }
+    },
     "binaries": {
       "description": "Command or path of each harness CLI when it is not on PATH. Default: 'claude' / 'codex' from PATH. A per-machine override wins: AGENTCREW_CLAUDE_BIN / AGENTCREW_CODEX_BIN.",
       "default": {},
@@ -564,9 +595,23 @@
           "properties": {
             "max_cost_increase": {
               "default": 0.1,
-              "description": "A proposal is kept only if the exam score goes up and the tokens per task grow by at most this share (0.1 = 10 %).",
+              "description": "A proposal is kept only if the exam score goes up and the cost per task grows by at most this share (0.1 = 10 %).",
               "type": "number",
               "minimum": 0
+            },
+            "min_saving": {
+              "default": 0.2,
+              "description": "A proposal that raises no score is still kept if it cuts the cost per task by at least this share, with no task scoring lower over at least 10 comparisons (0.2 = 20 %). 1 = never.",
+              "type": "number",
+              "exclusiveMinimum": 0,
+              "maximum": 1
+            },
+            "max_luck": {
+              "default": 0.1,
+              "description": "A higher score counts only if luck alone would give such a gain at most this often (0.1 = 1 time in 10). 1 = any higher score counts.",
+              "type": "number",
+              "exclusiveMinimum": 0,
+              "maximum": 1
             },
             "role": {
               "default": "lead",

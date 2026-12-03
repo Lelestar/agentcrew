@@ -14,11 +14,15 @@ import { createTeamWorktree, freezeWorktree, removeTeamWorktree, type TeamFile, 
 import { runtimePaths } from "../hooks/handlers.js";
 import { Budget, newRunReport, type RunKind, type RunStatus, runGraph } from "./run.js";
 
+/** Why a checklist item failed, in one word: all the proposer of team changes gets to know about it. */
+export const CAUSES = ["none", "missing", "wrong", "untested", "out-of-scope", "unverifiable"] as const;
+
 export interface ItemResult {
   n: number;
   item: string;
   pass: boolean;
   evidence: string;
+  cause?: (typeof CAUSES)[number];
 }
 
 export interface TaskResult {
@@ -73,7 +77,7 @@ export interface EvalOptions {
 }
 
 const GradeSchema = z.object({
-  items: z.array(z.object({ n: z.number().int(), pass: z.boolean(), evidence: z.string() })),
+  items: z.array(z.object({ n: z.number().int(), pass: z.boolean(), evidence: z.string(), cause: z.enum(CAUSES).optional().catch(undefined) })),
   note: z.string(),
 });
 type Grade = z.infer<typeof GradeSchema>;
@@ -88,8 +92,8 @@ export const GRADE_JSON_SCHEMA = {
       items: {
         type: "object",
         additionalProperties: false,
-        required: ["n", "pass", "evidence"],
-        properties: { n: { type: "integer" }, pass: { type: "boolean" }, evidence: { type: "string" } },
+        required: ["n", "pass", "evidence", "cause"],
+        properties: { n: { type: "integer" }, pass: { type: "boolean" }, evidence: { type: "string" }, cause: { type: "string", enum: [...CAUSES] } },
       },
     },
     note: { type: "string" },
@@ -117,11 +121,13 @@ export function agentPrompt(task: GoldenTask): string {
   ].join("\n");
 }
 
-export function gradePrompt(rolePrompt: string, task: GoldenTask, ctx: { proofs: ProofResult[]; diff: string; truncated: boolean; agentSummary?: string }): string {
+export function gradePrompt(rolePrompt: string, task: GoldenTask, ctx: { proofs: ProofResult[]; diff: string; truncated: boolean; agentSummary?: string; canRun?: boolean }): string {
   const out = [rolePrompt.trim(), "", "---", "", "# Headless grading (agentcrew eval)", ""];
   out.push("These instructions replace any other answer format above. Do not modify any file.");
+  if (ctx.canRun) out.push("- You are in a throwaway copy of the project: run commands when an item is about behaviour, instead of guessing from the code.");
   out.push("- Grade each checklist item below: `pass` only if you verified it in the code, the diff or the proof results. An item you cannot verify fails.");
   out.push("- `evidence`: `file:line` or the output that shows it, in one sentence.");
+  out.push('- `cause`: why the item fails: "missing" (not done), "wrong" (done, but it does not work), "untested", "out-of-scope" (touched what it must not), "unverifiable". "none" when it passes.');
   out.push("- `note`: one sentence on the overall result.");
   out.push("", `## Task: ${task.title}`, task.prompt, "", "## Checklist");
   task.checklist.forEach((c, i) => out.push(`${i + 1}. ${c}`));
@@ -130,7 +136,7 @@ export function gradePrompt(rolePrompt: string, task: GoldenTask, ctx: { proofs:
   else out.push(ctx.proofs.every((p) => p.ok) ? `All pass: ${ctx.proofs.map((p) => `\`${p.command}\``).join(", ")}` : formatProofFailure(ctx.proofs));
   if (ctx.agentSummary) out.push("", "## The agent's own summary (a claim, not evidence)", ctx.agentSummary.slice(0, 3000));
   out.push("", "## The agent's changes", ctx.truncated ? "The diff is cut: read the files yourself for the rest." : "", "```diff", ctx.diff, "```");
-  out.push("", "## Answer", "Reply with one JSON object and nothing else:", '{"items": [{"n": 1, "pass": true, "evidence": "..."}], "note": "..."}');
+  out.push("", "## Answer", "Reply with one JSON object and nothing else:", '{"items": [{"n": 1, "pass": true, "evidence": "...", "cause": "none"}], "note": "..."}');
   return out.join("\n");
 }
 
@@ -213,7 +219,8 @@ async function workAndGrade(root: string, cfg: Config, team: Config, task: Golde
   // 2. Facts: what changed (before the proofs, which may leave artifacts), the proofs, the team's own reviews.
   const diff = diffForReview(wt.dir, { base: setupCommit, ignore: runtimePaths(cfg), maxBytes: cfg.review.max_diff_kb * 1024 });
   const v = cfg.hooks.verify_before_stop;
-  const proofs = cfg.proof.length ? await runProofs(cfg.proof, { cwd: wt.dir, budgetMs: v.timeout_s * 1000, tailLines: v.tail_lines }) : [];
+  const proof = task.proof ?? cfg.proof;
+  const proofs = proof.length ? await runProofs(proof, { cwd: wt.dir, budgetMs: v.timeout_s * 1000, tailLines: v.tail_lines }) : [];
   const rounds = reviewRounds(readJsonl<ReviewEntry>(reviewsPath(wt.dir, team.memory.dir)).filter((e) => e.source === "model"));
   Object.assign(result, { proofs_ok: proofs.every((p) => p.ok), reviews: rounds.reviews, rejects_before_accept: rounds.rejects });
 
@@ -227,23 +234,31 @@ async function workAndGrade(root: string, cfg: Config, team: Config, task: Golde
   opts.onProgress?.(`  grader: ${grader}…`);
   const rolePrompt = graderRole ? (loadTeam(root, cfg).roles.find((r) => r.name === graderRole)?.prompt ?? "") : "You are the grader.";
   const g = graderRole ? roleModel(cfg, graderRole, grader) : {};
+  const canRun = cfg.headless.allow_shell;
   const graded = await runHeadless<Grade>(
     cfg,
     grader,
     {
       cwd: wt.dir,
-      prompt: gradePrompt(rolePrompt, task, { proofs, diff: diff.text, truncated: diff.truncated, agentSummary }),
+      prompt: gradePrompt(rolePrompt, task, { proofs, diff: diff.text, truncated: diff.truncated, agentSummary, canRun }),
       model: g.model,
       effort: g.effort,
       schema: GRADE_JSON_SCHEMA,
-      tools: "readonly",
+      tools: canRun ? "verify" : "readonly",
+      fullAccess: cfg.headless.codex_sandbox === "danger-full-access",
     },
     (x) => GradeSchema.parse(x),
     cfg.review.timeout_s * 1000,
   );
   if (!graded.ok) return { ...result, status: "grader-error", error: [result.error, `grader: ${graded.error}`].filter(Boolean).join("\n") };
   const byN = new Map(graded.value.items.map((i) => [i.n, i]));
-  const items = task.checklist.map((item, i) => ({ n: i + 1, item, pass: byN.get(i + 1)?.pass === true, evidence: byN.get(i + 1)?.evidence ?? "not graded" }));
+  const items: ItemResult[] = task.checklist.map((item, i) => {
+    const g = byN.get(i + 1);
+    return { n: i + 1, item, pass: g?.pass === true, evidence: g?.evidence ?? "not graded", ...(g?.cause ? { cause: g.cause } : {}) };
+  });
+  // Work that leaves the proofs red is not done, whatever the checklist says: that counts as one more failed item.
+  const red = proofs.find((p) => !p.ok);
+  if (red) items.push({ n: items.length + 1, item: "The proof commands pass", pass: false, evidence: `\`${red.command}\` ${red.timedOut ? "timed out" : `failed with exit code ${red.code}`}`, cause: "wrong" });
   const score = Math.round((100 * items.filter((i) => i.pass).length) / items.length) / 10;
   return { ...result, score, items, note: graded.value.note };
 }
@@ -264,7 +279,8 @@ export function summarize(tasks: TaskResult[]): EvalRun["summary"] {
   const graded = tasks.filter((t) => t.score !== undefined);
   const costs = tasks.map((t) => t.usage?.cost_usd).filter((c): c is number => c !== undefined);
   const used = tasks.flatMap((t) => (t.usage ? [t.usage] : []));
-  const rounds = tasks.map((t) => t.rejects_before_accept).filter((r): r is number => typeof r === "number");
+  // Never accepted: every review was a REJECT, and they all count.
+  const rounds = tasks.map((t) => t.rejects_before_accept ?? (t.reviews ? t.reviews : undefined)).filter((r): r is number => typeof r === "number");
   const r1 = (x?: number) => (x === undefined ? undefined : Math.round(x * 10) / 10);
   return {
     tasks: tasks.length,
@@ -283,7 +299,7 @@ export function lessonChurn(changelog: string, now: Date): { added: number; reti
   let added = 0;
   let retired = 0;
   for (const line of changelog.split(/\r?\n/)) {
-    const m = /^-\s+(\d{4}-\d{2}-\d{2})\s/.exec(line);
+    const m = /^-\s+(\d{4}-\d{2}-\d{2})\s+(?:close|lessons|human)\b/.exec(line);
     if (!m || m[1]! < from) continue;
     added += Number(/\+(\d+) lesson/.exec(line)?.[1] ?? 0);
     retired += Number(/retired (\d+)/.exec(line)?.[1] ?? 0);

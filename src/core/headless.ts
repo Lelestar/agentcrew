@@ -21,6 +21,14 @@ export function roleModel(cfg: Config, roleName: string, harness: HarnessId): { 
   return { model: m?.[harness], effort: m?.effort };
 }
 
+/** Adds what a run cost when its CLI does not say (Codex), from `prices`; tokens without a price are counted apart. */
+export function priceUsage(cfg: Config, model: string | undefined, u: Usage | undefined): Usage | undefined {
+  if (!u || u.cost_usd !== undefined) return u;
+  const p = model ? cfg.prices[model] : undefined;
+  if (!p) return { ...u, unpriced: u.tokens_in + u.tokens_out };
+  return { ...u, cost_usd: Math.round((u.tokens_in * p.input + u.tokens_cached * p.cached + u.tokens_out * p.output) / 100) / 10_000 };
+}
+
 /** Pulls a JSON object out of a model answer (bare JSON, a ```json fence, or prose around one object). */
 export function extractJson(text: string): unknown {
   const t = text.trim();
@@ -66,7 +74,8 @@ export async function runAgent(
     const env = opts.nested === false ? {} : { [NESTED_ENV]: "1" };
     const r = await runCli(exe, inv.args, { cwd: req.cwd, input: req.prompt, timeoutMs, env });
     if (r.spawnError) return fail(`cannot start ${exe}: ${r.spawnError}`);
-    const final = inv.finalText(r.stdout);
+    const answer = inv.finalText(r.stdout);
+    const final = { ...answer, usage: priceUsage(cfg, req.model, answer.usage) };
     if (r.timedOut) return fail(`${adapter.displayName} did not finish within ${Math.round(timeoutMs / 1000)} s`, final.usage);
     if (!final.text) {
       const detail = tailLines(r.stderr || r.stdout, 15);

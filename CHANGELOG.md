@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.6.0
+
+An exam that measures:
+
+- The exam runs in a copy of the project without its git history. The agent could read the checklists there, and the real solution for tasks that start in the past.
+- The grader can run commands in that copy, so an item about behaviour is checked by running it.
+- Red proofs count as one more failed item. A golden task can have its own `proof:` commands, for code too old for the project's.
+- "Rounds to ACCEPT" counts the REJECTs of tasks that were never accepted.
+
+A tuning loop you can trust:
+
+- `tune` keeps a proposal only if its gain is more than luck (`loops.tuning.max_luck`, 10 %). In a simulation, an identical team used to pass as better almost half the time. With too few tasks to tell, `tune` says which `--repeat` is enough before it runs any exam.
+- A proposal that does the same work for at least 20 % less is kept too, if no task scores lower over at least 10 comparisons (`loops.tuning.min_saving`).
+- The cost limit counts dollars, not only tokens: a bigger model at equal tokens no longer passes as free. Codex reports no cost, so give its models a price under `prices`.
+- The proposer sees which tasks lose points and why in one word, never the checklists, and works in a copy without the exam.
+- A proposal can no longer change the grader's model or the critic's provider.
+- You approve before the exam: `propose --print-schedule` only schedules the proposal, and `agentcrew propose --reject` turns it down. **If you scheduled the old line, replace it: it runs `tune`, which applies what it keeps.**
+- A proposal is merged with what changed in the team files since. Dropped and rejected proposals are in the changelog too.
+
+`agentcrew revert <id>` undoes a change to the lessons or an applied proposal, also after a commit, and keeps later changes. Without an id it lists them.
+
 ## 0.5.2
 
 Runs that claimed too much:

@@ -9,6 +9,7 @@ import { splitFrontmatter } from "./roles.js";
  *   ---
  *   base: v1.4.0          # optional: git revision the task starts from (default HEAD)
  *   setup: [npm ci]       # optional: replaces headless.setup for this task
+ *   proof: [npm test]     # optional: replaces the project's proof commands, for code too old for them
  *   timeout_min: 20       # optional
  *   ---
  *   # Title
@@ -26,6 +27,7 @@ export interface GoldenTask {
   checklist: string[];
   base?: string;
   setup?: ProofCommand[];
+  proof?: ProofCommand[];
   timeoutMin?: number;
   /** Format problems; a task with problems is not run. */
   problems: string[];
@@ -53,12 +55,15 @@ export function parseGoldenTask(name: string, file: string, text: string): Golde
   if (!checklist.length) problems.push("missing '## Checklist' with numbered items (1. …)");
 
   const base = data.base === undefined ? undefined : String(data.base);
-  let setup: ProofCommand[] | undefined;
-  if (data.setup !== undefined) {
-    const raw = Array.isArray(data.setup) ? data.setup : [data.setup];
-    if (raw.every((s) => typeof s === "string" || (s && typeof s === "object" && typeof (s as { run?: unknown }).run === "string"))) setup = raw as ProofCommand[];
-    else problems.push("'setup' must be a command or a list of commands");
-  }
+  const commands = (key: "setup" | "proof"): ProofCommand[] | undefined => {
+    if (data[key] === undefined) return undefined;
+    const raw = Array.isArray(data[key]) ? data[key] : [data[key]];
+    if (raw.every((s) => typeof s === "string" || (s && typeof s === "object" && typeof (s as { run?: unknown }).run === "string"))) return raw as ProofCommand[];
+    problems.push(`'${key}' must be a command or a list of commands`);
+    return undefined;
+  };
+  const setup = commands("setup");
+  const proof = commands("proof");
   let timeoutMin: number | undefined;
   if (data.timeout_min !== undefined) {
     if (typeof data.timeout_min === "number" && data.timeout_min > 0) timeoutMin = data.timeout_min;
@@ -66,7 +71,7 @@ export function parseGoldenTask(name: string, file: string, text: string): Golde
   }
 
   const prompt = [`# ${title}`, ...sections.filter((s) => s !== checklistSection).map((s) => `## ${s.heading}\n${s.lines.join("\n").trim()}`)].join("\n\n");
-  return { name, file, title, prompt, checklist, base, setup, timeoutMin, problems };
+  return { name, file, title, prompt, checklist, base, setup, proof, timeoutMin, problems };
 }
 
 export function loadGoldenTasks(root: string, cfg: Config): GoldenTask[] {

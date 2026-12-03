@@ -186,6 +186,46 @@ export function editLessons(markdown: string, change: { add?: readonly Lesson[];
   return lines.join("\n").replace(/\n*$/, "\n");
 }
 
+/** One change to the lessons, as recorded in history.jsonl so it can be undone later, even once committed. */
+export interface LessonChange {
+  id: string;
+  ts: string;
+  added: string[];
+  retired: string[];
+  /** Set on the entry that undoes another one. */
+  reverts?: string;
+}
+
+export const historyPath = (root: string, memoryDir: string) => join(root, memoryDir, "history.jsonl");
+
+/** Records a change to the lessons. Returns its id, for `agentcrew revert <id>`. */
+export function recordLessons(root: string, memoryDir: string, by: string, change: { added: string[]; retired: string[]; reverts?: string }, now: Date): string {
+  const known = new Set(readJsonl<LessonChange>(historyPath(root, memoryDir)).map((e) => e.id));
+  const stem = `${by}-${now.toISOString().slice(0, 19).replace(/[-:]/g, "").replace("T", "-")}`;
+  let id = stem;
+  for (let n = 2; known.has(id); n++) id = `${stem}-${n}`;
+  appendJsonl(historyPath(root, memoryDir), { id, ts: now.toISOString(), ...change });
+  return id;
+}
+
+/** Undoes a change: removes the lessons it added and brings back the ones it retired. Later changes are kept. */
+export function undoLessons(markdown: string, change: { added: readonly string[]; retired: readonly string[] }): string {
+  const back: Lesson[] = [];
+  let section: string | undefined;
+  const lines = markdown.replace(/\r\n/g, "\n").split("\n").filter((line) => {
+    const heading = /^##\s+(.+)$/.exec(line)?.[1]?.trim().toLowerCase();
+    if (heading) section = heading;
+    const m = section ? LESSON_LINE.exec(line) : null;
+    if (!m) return true;
+    if (section!.startsWith("retired") && change.retired.some((t) => sameLesson(t, m[2]!))) {
+      back.push({ date: m[1], text: m[2]! });
+      return false;
+    }
+    return !change.added.some((t) => sameLesson(t, m[2]!));
+  });
+  return editLessons(lines.join("\n"), { add: back });
+}
+
 export function writeLessons(root: string, memoryDir: string, markdown: string): void {
   const p = lessonsPath(root, memoryDir);
   mkdirSync(dirname(p), { recursive: true });

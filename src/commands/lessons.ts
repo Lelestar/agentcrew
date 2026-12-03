@@ -1,5 +1,5 @@
 import { type Config, ConfigError } from "../core/config.js";
-import { appendChangelog, editLessons, type Lesson, lessonsPath, readJsonl, readLessons, type ReviewEntry, reviewsPath, writeLessons } from "../core/memory.js";
+import { appendChangelog, editLessons, type Lesson, lessonsPath, readJsonl, readLessons, recordLessons, type ReviewEntry, reviewsPath, writeLessons } from "../core/memory.js";
 import { readText } from "../core/fsutil.js";
 
 export interface LessonStat extends Lesson {
@@ -45,6 +45,7 @@ export function retireLessons(root: string, cfg: Config, plan: RetirePlan, today
   if (!all.length) return 0;
   const text = readText(lessonsPath(root, cfg.memory.dir)) ?? "";
   writeLessons(root, cfg.memory.dir, editLessons(text, { retire: all.map((l) => l.text) }));
+  const id = recordLessons(root, cfg.memory.dir, "retire", { added: [], retired: all.map((l) => l.text) }, today);
   const reasons = [
     plan.stale.length ? `${plan.stale.length} not relevant for ${cfg.memory.retire_after_days}+ days` : "",
     plan.overCap.length ? `${plan.overCap.length} over the cap of ${cfg.memory.max_active_lessons}` : "",
@@ -52,7 +53,7 @@ export function retireLessons(root: string, cfg: Config, plan: RetirePlan, today
   appendChangelog(
     root,
     cfg.memory.dir,
-    `${day(today.toISOString())} lessons retire: retired ${all.length} (${reasons.join(", ")}). Revert: git checkout -- ${cfg.memory.dir}/lessons.md ${cfg.memory.dir}/changelog.md`,
+    `${day(today.toISOString())} lessons retire: retired ${all.length} (${reasons.join(", ")}). Revert: agentcrew revert ${id}`,
   );
   return all.length;
 }
@@ -73,6 +74,7 @@ export function addLesson(root: string, cfg: Config, rule: string, today = new D
   const date = day(today.toISOString());
   const md = readText(lessonsPath(root, cfg.memory.dir)) ?? "# Team lessons\n\n## Active\n\n## Retired\n";
   writeLessons(root, cfg.memory.dir, editLessons(md, { add: [{ date, text }] }));
-  appendChangelog(root, cfg.memory.dir, `${date} human: +1 lesson(s). ${text} Revert: git checkout -- ${cfg.memory.dir}/lessons.md ${cfg.memory.dir}/changelog.md`);
+  const id = recordLessons(root, cfg.memory.dir, "human", { added: [text], retired: [] }, today);
+  appendChangelog(root, cfg.memory.dir, `${date} human: +1 lesson(s). ${text} Revert: agentcrew revert ${id}`);
   return text;
 }

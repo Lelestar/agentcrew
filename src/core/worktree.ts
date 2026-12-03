@@ -1,15 +1,19 @@
 import { cpSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { applyChanges, computeChanges, planAll } from "../generate/sync.js";
 import { type Config, findConfigFile, loadConfig } from "./config.js";
 import { git } from "./git.js";
 import { CREW_DIR } from "./roles.js";
 import { STATE_DIR } from "./state.js";
 
-/** A throwaway git worktree outside the project, where agentcrew's own agents work (`run`, `eval`). */
+/**
+ * A throwaway copy of the project outside it, where agentcrew's own agents work. For `run` it is a git worktree,
+ * so the result can become a branch. For the exam it is a repository of its own without history (`standalone`).
+ */
 export interface TeamWorktree {
   dir: string;
+  standalone?: boolean;
   /** The revision asked for, and the commit it resolved to. */
   base: string;
   baseCommit: string;
@@ -25,26 +29,70 @@ export interface TeamFile {
 
 export const AGENTCREW_IDENTITY = ["-c", "user.name=agentcrew", "-c", "user.email=agentcrew@localhost"];
 
+/** Everything that tells what the exam asks or how it went. */
+function removeExam(dir: string, cfg: Config): void {
+  const m = cfg.memory.dir;
+  for (const d of [cfg.eval.dir, cfg.eval.results_dir]) rmSync(join(dir, d), { recursive: true, force: true });
+  for (const f of ["scoreboard.md", "proposals", "runs"]) rmSync(join(dir, m, f), { recursive: true, force: true });
+}
+
 /**
- * Creates a worktree at `base`, with the *current* team setup on top: crew config, .crew/ and the active
- * lessons are copied from the working tree, the native files are regenerated, and the golden tasks and eval
- * results are removed so no agent reads the checklists. Hooks call `hooksCommand`, so the worktree needs no
+ * The files of `commit` as a new repository with a single commit. A worktree shares the project's history, where an
+ * agent finds the checklists (`git show`) and, for a task that starts in the past, the real solution (`git log --all`).
+ */
+function exportCommit(root: string, cfg: Config, commit: string, dir: string): void {
+  const must = (r: { ok: boolean; err: string }, what: string) => {
+    if (!r.ok) throw new Error(`${what} failed: ${r.err}`);
+  };
+  mkdirSync(dir, { recursive: true });
+  const env = { GIT_INDEX_FILE: join(dirname(dir), "export.index") };
+  must(git(root, ["read-tree", commit], env), "git read-tree");
+  must(git(root, ["checkout-index", "--all", "--force", `--prefix=${dir.replace(/\\/g, "/")}/`], env), "git checkout-index");
+  rmSync(env.GIT_INDEX_FILE, { force: true });
+  removeExam(dir, cfg);
+
+  must(git(dir, ["init", "-q"]), "git init");
+  for (const key of ["core.autocrlf", "core.eol", "core.longpaths", "core.symlinks"]) {
+    const value = git(root, ["config", "--get", key]).out.trim();
+    if (value) git(dir, ["config", key, value]);
+  }
+  git(dir, ["config", "user.name", "agentcrew"]);
+  git(dir, ["config", "user.email", "agentcrew@localhost"]);
+  const exclude = resolve(root, git(root, ["rev-parse", "--git-path", "info/exclude"]).out.trim());
+  if (existsSync(exclude)) {
+    mkdirSync(join(dir, ".git", "info"), { recursive: true });
+    cpSync(exclude, join(dir, ".git", "info", "exclude"));
+  }
+  // --force: files the project tracks although .gitignore lists them.
+  must(git(dir, ["add", "--all", "--force"]), "git add");
+  must(git(dir, ["commit", "-q", "--no-verify", "--allow-empty", "-m", "Project"]), "git commit");
+}
+
+/**
+ * Creates a throwaway copy of the project at `base`, with the *current* team setup on top: crew config, .crew/ and
+ * the active lessons are copied from the working tree, the native files are regenerated, and the golden tasks and
+ * eval results are removed so no agent reads the checklists. Hooks call `hooksCommand`, so the copy needs no
  * install of agentcrew.
  */
-export function createTeamWorktree(root: string, cfg: Config, opts: { base?: string; hooksCommand: string; purpose: "eval" | "run"; overlay?: readonly TeamFile[] }): TeamWorktree {
+export function createTeamWorktree(
+  root: string,
+  cfg: Config,
+  opts: { base?: string; hooksCommand: string; purpose: "eval" | "run" | "propose"; overlay?: readonly TeamFile[] },
+): TeamWorktree {
   const base = opts.base ?? "HEAD";
   const rev = git(root, ["rev-parse", "--verify", "--quiet", `${base}^{commit}`]);
   if (!rev.ok) throw new Error(`git: unknown revision '${base}'`);
   const baseCommit = rev.out.trim();
   const parent = mkdtempSync(join(tmpdir(), `agentcrew-${opts.purpose}-`));
   const dir = join(parent, basename(root) || "repo");
-  const add = git(root, ["worktree", "add", "--detach", dir, baseCommit]);
-  if (!add.ok) {
-    rmSync(parent, { recursive: true, force: true });
-    throw new Error(`git worktree add failed: ${add.err}`);
-  }
-  const wt: TeamWorktree = { dir, base, baseCommit };
+  const standalone = opts.purpose !== "run";
+  const wt: TeamWorktree = { dir, base, baseCommit, ...(standalone ? { standalone } : {}) };
   try {
+    if (standalone) exportCommit(root, cfg, baseCommit, dir);
+    else {
+      const add = git(root, ["worktree", "add", "--detach", dir, baseCommit]);
+      if (!add.ok) throw new Error(`git worktree add failed: ${add.err}`);
+    }
     // 1. Current team setup over the starting code.
     const configFile = findConfigFile(root);
     if (configFile) cpSync(configFile, join(dir, basename(configFile)));
@@ -103,7 +151,7 @@ export function addSiblingWorktree(wt: TeamWorktree, name: string): string {
  * the setup commit, so worktrees the user creates meanwhile are never touched.
  */
 export function derivedWorktrees(root: string, wt: TeamWorktree): { path: string; branch?: string }[] {
-  if (!wt.setupCommit) return [];
+  if (!wt.setupCommit || wt.standalone) return []; // a standalone copy keeps its worktrees next to itself
   const out: { path: string; branch?: string }[] = [];
   const same = (a: string, b: string) => a.replace(/\\/g, "/").toLowerCase() === b.replace(/\\/g, "/").toLowerCase();
   for (const block of git(root, ["worktree", "list", "--porcelain"]).out.split(/\n\n+/)) {
@@ -126,13 +174,13 @@ export function removeTeamWorktree(root: string, wt: TeamWorktree): string | und
     git(root, ["worktree", "remove", "--force", d.path]);
     if (d.branch) git(root, ["branch", "-D", d.branch]);
   }
-  git(root, ["worktree", "remove", "--force", wt.dir]);
+  if (!wt.standalone) git(root, ["worktree", "remove", "--force", wt.dir]);
   let left: string | undefined;
   try {
     rmSync(dirname(wt.dir), { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   } catch {
     left = dirname(wt.dir);
   }
-  git(root, ["worktree", "prune"]);
+  if (!wt.standalone) git(root, ["worktree", "prune"]);
   return left;
 }

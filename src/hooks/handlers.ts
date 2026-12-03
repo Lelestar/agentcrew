@@ -20,7 +20,7 @@ export interface HookContext {
  */
 export function runtimePaths(cfg: Config): string[] {
   const m = cfg.memory.dir;
-  return [`${STATE_DIR}/`, ".claude/worktrees/", `${m}/failures.jsonl`, `${m}/reviews.jsonl`, `${m}/runs/`, `${m}/proposals/`, `${m}/scoreboard.md`, `${cfg.eval.results_dir.replace(/\/+$/, "")}/`];
+  return [`${STATE_DIR}/`, ".claude/worktrees/", `${m}/failures.jsonl`, `${m}/reviews.jsonl`, `${m}/history.jsonl`, `${m}/runs/`, `${m}/proposals/`, `${m}/scoreboard.md`, `${cfg.eval.results_dir.replace(/\/+$/, "")}/`];
 }
 
 export function onSessionStart(ctx: HookContext): HookResult {

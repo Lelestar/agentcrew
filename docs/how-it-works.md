@@ -45,12 +45,13 @@ Hooks are Node only, so they behave the same on every OS. An internal error neve
 | `team/lessons.md` | `close`, you | the session-start hook, reviewers |
 | `team/failures.jsonl` | the failure ledger hook | `close` |
 | `team/reviews.jsonl` | `review` | `close`, `lessons` |
-| `team/changelog.md` | `close`, `lessons retire` | `eval`, you |
+| `team/changelog.md` | `close`, `lessons`, `tune`, `revert` | `eval`, you |
+| `team/history.jsonl` | `close`, `lessons`, `revert` | `revert` |
 | `team/scoreboard.md` | `eval` | you |
 | `team/runs/` | `run` | you |
 | `team/proposals/` | `propose`, `tune` | `propose`, you |
 
-Everything is plain text in git: `git diff team/` shows what the team learned, and `git checkout` undoes it.
+Everything is plain text in git: `git diff team/` shows what the team learned, and `agentcrew revert` undoes it.
 
 ## The loop
 

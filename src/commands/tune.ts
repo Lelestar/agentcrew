@@ -1,20 +1,22 @@
-import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { parse as parseYaml } from "yaml";
 import { z } from "zod";
-import { type Config, ConfigError, findConfigFile, HARNESS_IDS, type HarnessId, parseConfig, resolveRoleHarness } from "../core/config.js";
+import { type Config, ConfigError, findConfigFile, HARNESS_IDS, type HarnessId, loadConfig, parseConfig, resolveRoleHarness } from "../core/config.js";
+import { loadGoldenTasks } from "../core/golden.js";
 import { readText } from "../core/fsutil.js";
-import { git, requireGitRepo } from "../core/git.js";
-import { roleModel, runHeadless } from "../core/headless.js";
-import { appendChangelog, changelogPath, type FailureEntry, failuresPath, readJsonl, type ReviewEntry, reviewsPath } from "../core/memory.js";
+import type { Usage } from "../adapters/types.js";
+import { git, mergeText, requireGitRepo } from "../core/git.js";
+import { roleModel, runHeadless, selfCommand } from "../core/headless.js";
+import { appendChangelog, changelogPath, editLessons, type FailureEntry, failuresPath, type Lesson, parseLessons, readJsonl, type ReviewEntry, reviewsPath } from "../core/memory.js";
 import { CREW_DIR, loadTeam } from "../core/roles.js";
-import type { TeamFile } from "../core/worktree.js";
+import { createTeamWorktree, removeTeamWorktree, type TeamFile } from "../core/worktree.js";
 import { applyChanges, computeChanges, planAll } from "../generate/sync.js";
 import { addScoreboardRow, type EvalRun, isoWeek, runEval, summarize, type TaskResult } from "./eval.js";
 import type { RunReport } from "./run.js";
 
-export type ProposalStatus = "pending" | "kept" | "dropped";
+/** dropped = the exam said no; rejected = you said no before the exam; reverted = kept, then undone. */
+export type ProposalStatus = "pending" | "kept" | "dropped" | "rejected" | "reverted";
 
 export interface AbSide {
   evals: string[];
@@ -24,6 +26,8 @@ export interface AbSide {
   tokens?: number;
   tokens_cached?: number;
   cost_usd?: number;
+  /** Tokens per task that `cost_usd` does not cover. */
+  unpriced?: number;
 }
 
 export interface AbResult {
@@ -35,6 +39,12 @@ export interface AbResult {
   proposal: AbSide;
   /** Proposal tokens per task over baseline's, minus one (0.08 = 8 % more). */
   token_change?: number;
+  /** The same for the known cost in dollars. */
+  cost_change?: number;
+  /** How often luck alone would give such a gain (0.28 = 28 %). */
+  luck?: number;
+  /** Tasks left out because one side could not be graded. */
+  skipped?: string[];
   decision: "keep" | "drop";
   reason: string;
 }
@@ -49,8 +59,10 @@ export interface Proposal {
   change: string;
   expected: string;
   files: TeamFile[];
-  /** sha1 of each file as the proposer saw it ("" = did not exist), to notice later edits. */
-  before: Record<string, string>;
+  /** Each file as the proposal changed it (null = did not exist), to merge it with later edits. */
+  original?: Record<string, string | null>;
+  /** Once applied: what was on disk before and what was written, to undo it. */
+  replaced?: Record<string, string | null>;
   proposer: { harness: HarnessId; model?: string };
   status: ProposalStatus;
   ab?: AbResult;
@@ -82,7 +94,12 @@ export const PROPOSAL_JSON_SCHEMA = {
   },
 };
 
-const sha1 = (s: string) => createHash("sha1").update(s.replace(/\r\n/g, "\n")).digest("hex");
+const lf = (s: string) => s.replace(/\r\n/g, "\n");
+/** A team file on disk, null when it does not exist. */
+const onDisk = (root: string, path: string): string | null => {
+  const text = readText(join(root, path));
+  return text === undefined ? null : lf(text);
+};
 const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n)}…` : s);
 const tail = <T>(xs: T[], n: number) => xs.slice(Math.max(0, xs.length - n));
 
@@ -121,7 +138,8 @@ export function allowedTeamPath(root: string, cfg: Config, path: string): boolea
 
 /**
  * Config sections that define the exam or its safety net: a proposal that changes them is refused. That includes
- * what agents may do without a human (sandbox, shell, hooks), so a proposal can never widen it.
+ * what agents may do without a human (sandbox, shell, hooks), so a proposal can never widen it, the model that
+ * grades, and whatever decides on which provider the grader and the critic run.
  */
 const FROZEN: ((c: Config) => unknown)[] = [
   (c) => c.proof,
@@ -130,6 +148,10 @@ const FROZEN: ((c: Config) => unknown)[] = [
   (c) => c.loops.tuning,
   (c) => c.memory,
   (c) => c.roles.grader,
+  (c) => c.models[c.roles.grader?.model ?? ""],
+  (c) => [c.harnesses, c.lead_harness],
+  (c) => [c.roles[c.review.role]?.enabled, c.roles[c.review.role]?.harness, c.roles[c.review.role]?.access],
+  (c) => c.prices,
   (c) => c.binaries,
   (c) => c.review,
   (c) => c.headless,
@@ -146,6 +168,22 @@ function parseConfigText(text: string, file: string): Config {
   return parseConfig(raw ?? {}, `proposed ${file}`);
 }
 
+/** Roles that change model, where one of the two models has no known cost: equal tokens could hide a much higher bill. */
+function blindModelSwaps(cfg: Config, next: Config): string[] {
+  const seat = (c: Config, name: string) => {
+    const role = c.roles[name];
+    if (!role?.enabled) return undefined;
+    const harness = resolveRoleHarness(role, c, c.lead_harness);
+    const { model } = roleModel(c, name, harness);
+    return { key: `${harness}:${model ?? ""}`, blind: harness === "codex" && !(model && c.prices[model]) };
+  };
+  return Object.keys(next.roles).filter((name) => {
+    if (name === cfg.close.role) return false; // not part of the exam
+    const [a, b] = [seat(cfg, name), seat(next, name)];
+    return !!a && !!b && a.key !== b.key && (a.blind || b.blind);
+  });
+}
+
 /** Problems that make a proposal unusable (empty = fine). */
 export function checkProposal(root: string, cfg: Config, files: readonly TeamFile[]): string[] {
   const problems: string[] = [];
@@ -155,8 +193,10 @@ export function checkProposal(root: string, cfg: Config, files: readonly TeamFil
     try {
       const next = parseConfigText(conf.content, conf.path);
       if (FROZEN.some((sel) => JSON.stringify(sel(next)) !== JSON.stringify(sel(cfg)))) {
-        problems.push(`${conf.path}: changes the exam or its safety net (proof, eval, guardrails, review, memory, the grader, hooks, headless or the tuning rules)`);
+        problems.push(`${conf.path}: changes the exam or its safety net (proof, eval, guardrails, review, memory, the grader or its model, the critic's provider, hooks, headless, prices or the tuning rules)`);
       }
+      const blind = blindModelSwaps(cfg, next);
+      if (blind.length) problems.push(`${conf.path}: moves ${blind.join(", ")} to or from a Codex model without a known price, so its cost cannot be compared. Pin the models and give their price under 'prices'`);
     } catch (e) {
       problems.push((e as Error).message);
     }
@@ -177,7 +217,8 @@ export function evidence(root: string, cfg: Config, now: Date): string {
 
   const resultsDir = join(root, cfg.eval.results_dir);
   const evals = existsSync(resultsDir) ? tail(readdirSync(resultsDir).filter((f) => f.endsWith(".json")).sort(), 3) : [];
-  out.push("", "## Latest exams (failed checklist items)");
+  // Never the items themselves: a team change written from the checklist would teach the answers, not better work.
+  out.push("", "## Latest exams (where points were lost)");
   if (!evals.length) out.push("(none)");
   for (const f of evals) {
     try {
@@ -185,8 +226,10 @@ export function evidence(root: string, cfg: Config, now: Date): string {
       out.push(`- ${run.id}: score ${run.summary.score ?? "—"} (${run.summary.graded}/${run.summary.tasks} graded)`);
       for (const t of run.tasks) {
         const failed = (t.items ?? []).filter((i) => !i.pass);
-        if (t.status !== "done" || failed.length) out.push(`  - ${t.task}: ${t.score ?? t.status}${t.note ? ` — ${clip(t.note, 200)}` : ""}`);
-        for (const i of failed) out.push(`    ✘ ${clip(i.item, 150)}: ${clip(i.evidence, 200)}`);
+        if (t.status !== "done" || failed.length) {
+          const why = failed.map((i) => `${i.n}${i.cause && i.cause !== "none" ? ` (${i.cause})` : ""}`).join(", ");
+          out.push(`  - ${t.task}: ${t.score ?? t.status}${why ? `, failed items ${why}` : ""}`);
+        }
       }
     } catch {
       /* unreadable report */
@@ -233,8 +276,10 @@ export function proposePrompt(rolePrompt: string, ctx: { evidence: string; teamF
     "",
     "# Weekly tuning proposal (agentcrew propose)",
     "These instructions replace any other answer format above. You improve the team, not the product code. Do not modify any file: agentcrew records your answer.",
-    "Propose exactly ONE change to the team setup that should raise the exam score, or keep it and cut the cost. It will be tested: the current team and the changed team both take the golden-task exam, and the change is kept only if the score goes up while tokens per task grow by at most the allowed share.",
-    "- Ground it in the evidence below: a failed checklist item, a repeated review lesson, a command that keeps failing, a run that needed many rounds. Say which in `problem`.",
+    "Propose exactly ONE change to the team setup that should raise the exam score or, if the team already passes nearly everything, do the same work for clearly less. It will be tested: the current team and the changed team both take the golden-task exam, and the change is kept only if the score clearly goes up while the cost per task grows by at most the allowed share, or if no task scores lower and the cost clearly drops.",
+    "- You see where the exam loses points and why in one word, never its checklists. Improve how the team works in general, not its answers to these tasks.",
+    "- The exam's grader keeps its model: to change the model or effort of a role that shares its alias, add another alias under `models` and point the role to it.",
+    "- Ground it in the evidence below: a kind of failure that repeats in the exam, a repeated review lesson, a command that keeps failing, a run that needed many rounds. Say which in `problem`.",
     "- One idea, at most 3 files. Examples: sharpen a role prompt, add or fix a skill, move a role to another model alias or effort, reword or retire lessons, change workers' parallelism or run.max_briefs.",
     `- Only these files: \`${ctx.configPath}\`, \`.crew/roles/<role>.md\`, \`.crew/skills/<name>/…\`, \`${ctx.memoryDir}/lessons.md\`. Never the exam: golden tasks, the grader, proof commands, guardrails, eval, review or tuning settings.`,
     "- `files`: the full new content of each changed file (not a diff). Keep everything you do not mean to change exactly as it is.",
@@ -266,6 +311,7 @@ function teamFiles(root: string, cfg: Config): { files: TeamFile[]; skills: stri
 }
 
 export interface ProposeOptions {
+  hooksCommand?: string;
   via?: string;
   force?: boolean;
   now?: Date;
@@ -301,7 +347,9 @@ export async function propose(root: string, cfg: Config, opts: ProposeOptions = 
   const role = loadTeam(root, cfg).roles.find((r) => r.name === t.role)!;
   const { files: current, skills } = teamFiles(root, cfg);
   const prompt = proposePrompt(role.prompt, { evidence: evidence(root, cfg, now), teamFiles: current, skills, configPath: configRel(root), memoryDir: cfg.memory.dir });
-  const out = await runHeadless<Answer>(cfg, harness, { cwd: root, prompt, model, effort, schema: PROPOSAL_JSON_SCHEMA, tools: "readonly" }, (v) => AnswerSchema.parse(v), t.timeout_s * 1000);
+  // The proposer reads a copy of the project without the exam.
+  const wt = createTeamWorktree(root, cfg, { hooksCommand: opts.hooksCommand ?? selfCommand(), purpose: "propose" });
+  const out = await runHeadless<Answer>(cfg, harness, { cwd: wt.dir, prompt, model, effort, schema: PROPOSAL_JSON_SCHEMA, tools: "readonly" }, (v) => AnswerSchema.parse(v), t.timeout_s * 1000).finally(() => removeTeamWorktree(root, wt));
   if (!out.ok) return { status: "error", message: `The proposer could not run: ${out.error}` };
 
   const a = out.value;
@@ -323,12 +371,22 @@ export async function propose(root: string, cfg: Config, opts: ProposeOptions = 
     change: a.change,
     expected: a.expected,
     files: changed,
-    before: Object.fromEntries(changed.map((f) => [f.path, existsSync(join(root, f.path)) ? sha1(readFileSync(join(root, f.path), "utf8")) : ""])),
+    original: Object.fromEntries(changed.map((f) => [f.path, onDisk(root, f.path)])),
     proposer: { harness, ...(model ? { model } : {}) },
     status: "pending",
   };
   saveProposal(root, cfg, proposal);
-  return { status: "written", proposal, message: `Proposal written: ${cfg.memory.dir}/proposals/${id}.md. Test it with 'agentcrew tune'.` };
+  return { status: "written", proposal, message: `Proposal written: ${cfg.memory.dir}/proposals/${id}.md. Read it, then test it with 'agentcrew tune' or turn it down with 'agentcrew propose --reject'.` };
+}
+
+/** You read the proposal and do not want it: no exam is spent on it, and the next `propose` may write another one. */
+export function rejectProposal(root: string, cfg: Config, id?: string, now = new Date()): Proposal {
+  const p = listProposals(root, cfg).filter((x) => x.status === "pending" && (!id || x.id === id)).at(-1);
+  if (!p) throw new ConfigError(id ? `No pending proposal '${id}'.` : "No pending proposal.");
+  p.status = "rejected";
+  saveProposal(root, cfg, p);
+  appendChangelog(root, cfg.memory.dir, `${now.toISOString().slice(0, 10)} tune: ${p.title}. Rejected by the human before the exam. Proposal: ${cfg.memory.dir}/proposals/${p.id}.md.`);
+  return p;
 }
 
 /** Writes <id>.json (for agentcrew) and <id>.md (for people, with the diff and the A/B result). */
@@ -339,8 +397,8 @@ export function saveProposal(root: string, cfg: Config, p: Proposal): void {
   writeFileSync(join(dir, `${p.id}.md`), proposalMarkdown(root, p));
 }
 
-function fileDiff(root: string, f: TeamFile): string {
-  const a = (readText(join(root, f.path)) ?? "").replace(/\r\n/g, "\n").split("\n");
+function fileDiff(root: string, f: TeamFile, original?: string | null): string {
+  const a = (original === undefined ? (onDisk(root, f.path) ?? "") : (original ?? "")).split("\n");
   const b = f.content.replace(/\r\n/g, "\n").split("\n");
   // Small line diff (team files are short): common prefix and suffix, the middle as -/+.
   let s = 0;
@@ -373,18 +431,20 @@ export function proposalMarkdown(root: string, p: Proposal): string {
     p.expected,
   ];
   if (p.ab) {
+    const { baseline, proposal } = p.ab;
     const side = (s: AbSide) => `${s.score ?? "—"}/10 (${s.graded}/${s.tasks} graded), ${s.tokens !== undefined ? `${Math.round(s.tokens / 1000)}k tok/task` : "no token count"}${s.cost_usd !== undefined ? `, ~$${s.cost_usd.toFixed(2)} API/task` : ""}`;
     out.push(
       "",
       "## A/B test",
       `${p.ab.date.slice(0, 10)}, team on ${p.ab.harness}${p.ab.runner ? " (whole graph)" : ""}, ${p.ab.repeat} run(s) per side.`,
       "",
-      `- Baseline: ${side(p.ab.baseline)}`,
-      `- Proposal: ${side(p.ab.proposal)}`,
+      `- Baseline: ${side(baseline)}`,
+      `- Proposal: ${side(proposal)}`,
+      ...(p.ab.skipped?.length ? [`- Left out (not graded on both sides): ${p.ab.skipped.join(", ")}`] : []),
       `- Decision: **${p.ab.decision}**. ${p.ab.reason}`,
     );
   }
-  out.push("", "## Files", "", "```diff", ...p.files.map((f) => fileDiff(root, f)), "```", "");
+  out.push("", "## Files", "", "```diff", ...p.files.map((f) => fileDiff(root, f, p.original?.[f.path])), "```", "");
   return out.join("\n");
 }
 
@@ -410,33 +470,148 @@ export interface TuneReport {
   notes: string[];
 }
 
-function side(runs: EvalRun[]): AbSide & { all: TaskResult[] } {
-  const all = runs.flatMap((r) => r.tasks);
-  const s = summarize(all);
+/**
+ * The same tasks on both sides. A task one side could not grade says nothing about the change and is left out,
+ * except when the proposed team could not even start: that is the proposal's doing and scores 0.
+ */
+export function comparePairs(runs: readonly { baseline: EvalRun; proposal: EvalRun }[]): { baseline: AbSide; proposal: AbSide; gains: number[]; savings: number[]; skipped: string[] } {
+  const pairs: { b: TaskResult; p: TaskResult; scores: [number, number] }[] = [];
+  const skipped: string[] = [];
+  for (const run of runs) {
+    for (const b of run.baseline.tasks) {
+      const p = run.proposal.tasks.find((t) => t.task === b.task);
+      const score = p?.score ?? (p?.status === "setup-error" ? 0 : undefined);
+      if (!p || b.score === undefined || score === undefined) skipped.push(b.task);
+      else pairs.push({ b, p, scores: [b.score, score] });
+    }
+  }
+  // Same for the cost: a run that timed out reports none, and must not make its side look cheaper.
+  const paid = pairs.filter((x) => x.b.usage && x.p.usage);
+  const avg = (xs: number[]) => xs.reduce((a, x) => a + x, 0) / xs.length;
+  const priced = paid.every((x) => [x.b.usage!, x.p.usage!].every((u) => u.cost_usd !== undefined && !u.unpriced));
+  const spent = (u: Usage) => (priced ? u.cost_usd! : u.tokens_in + u.tokens_out);
+  const side = (key: "b" | "p", evals: string[], tasks: number): AbSide => {
+    const used = paid.map((x) => x[key].usage!);
+    const unpriced = used.length ? Math.round(avg(used.map((u) => u.unpriced ?? 0))) : 0;
+    return {
+      evals,
+      tasks,
+      graded: pairs.length,
+      ...(pairs.length ? { score: Math.round(avg(pairs.map((x) => x.scores[key === "b" ? 0 : 1])) * 10) / 10 } : {}),
+      ...(used.length ? { tokens: Math.round(avg(used.map((u) => u.tokens_in + u.tokens_out))), tokens_cached: Math.round(avg(used.map((u) => u.tokens_cached))) } : {}),
+      ...(used.some((u) => u.cost_usd !== undefined) ? { cost_usd: Math.round(avg(used.map((u) => u.cost_usd ?? 0)) * 10_000) / 10_000 } : {}),
+      ...(unpriced ? { unpriced } : {}),
+    };
+  };
+  const count = (key: "baseline" | "proposal") => runs.reduce((n, r) => n + r[key].tasks.length, 0);
   return {
-    evals: runs.map((r) => r.id),
-    tasks: all.length,
-    graded: s.graded,
-    ...(s.score !== undefined ? { score: s.score } : {}),
-    ...(s.tokens !== undefined ? { tokens: s.tokens } : {}),
-    ...(s.tokens_cached !== undefined ? { tokens_cached: s.tokens_cached } : {}),
-    ...(s.cost_usd !== undefined ? { cost_usd: s.cost_usd } : {}),
-    all,
+    baseline: side("b", runs.map((r) => r.baseline.id), count("baseline")),
+    proposal: side("p", runs.map((r) => r.proposal.id), count("proposal")),
+    gains: pairs.map((x) => x.scores[1] - x.scores[0]),
+    savings: paid.map((x) => (spent(x.b.usage!) ? 1 - spent(x.p.usage!) / spent(x.b.usage!) : 0)),
+    skipped: [...new Set(skipped)],
   };
 }
 
-/** The rule of the method: keep only if the score goes up and the cost per task grows by at most `maxIncrease`. */
-export function decide(base: AbSide, prop: AbSide, maxIncrease: number): { decision: "keep" | "drop"; reason: string; token_change?: number } {
-  if (base.score === undefined || prop.score === undefined) return { decision: "drop", reason: "One side has no graded task, so there is nothing to compare." };
-  if (base.graded !== prop.graded) return { decision: "drop", reason: `Not comparable: ${base.graded} graded task(s) on the baseline, ${prop.graded} on the proposal.` };
-  const tokenChange = base.tokens && prop.tokens !== undefined ? Math.round((prop.tokens / base.tokens - 1) * 1000) / 1000 : undefined;
-  const pct = (x: number) => `${x >= 0 ? "+" : ""}${Math.round(x * 100)} %`;
-  const cost = tokenChange === undefined ? "" : `, tokens per task ${pct(tokenChange)}`;
-  if (prop.score <= base.score) return { decision: "drop", reason: `The score did not go up (${base.score} → ${prop.score}${cost}).`, token_change: tokenChange };
-  if (tokenChange !== undefined && tokenChange > maxIncrease) {
-    return { decision: "drop", reason: `The score went up (${base.score} → ${prop.score}) but tokens per task grew ${pct(tokenChange)}, over the ${pct(maxIncrease)} allowed.`, token_change: tokenChange };
+/**
+ * How often luck alone gives at least this total gain: if the change did nothing, each task's difference could as
+ * well have gone the other way (exact sign-flip test on the paired tasks).
+ */
+export function luckOf(gains: readonly number[]): number {
+  const steps = gains.map((g) => Math.round(g * 10));
+  const observed = steps.reduce((a, b) => a + b, 0);
+  let odds = new Map<number, number>([[0, 1]]);
+  for (const s of steps) {
+    const next = new Map<number, number>();
+    for (const [sum, p] of odds) for (const v of [sum + s, sum - s]) next.set(v, (next.get(v) ?? 0) + p / 2);
+    odds = next;
   }
-  return { decision: "keep", reason: `The score went up (${base.score} → ${prop.score})${cost}.`, token_change: tokenChange };
+  let p = 0;
+  for (const [sum, x] of odds) if (sum >= observed) p += x;
+  return Math.round(p * 1000) / 1000;
+}
+
+/** Fewer comparisons than this cannot show that a cheaper team is as good. */
+const MIN_PAIRS_FOR_SAVING = 10;
+
+/**
+ * The rule of the method: keep only if the score goes up and the cost per task grows by at most `maxIncrease`.
+ * One addition, for a team that already passes everything: the same work for clearly less, with no task scoring lower.
+ * "Goes up" must be more than luck. The cost is in dollars when every model has a known price; otherwise neither
+ * the tokens nor the known part of the cost may grow more than allowed.
+ */
+export function decide(
+  base: AbSide,
+  prop: AbSide,
+  gains: readonly number[],
+  rule: { maxIncrease: number; maxLuck: number; minSaving: number },
+  savings: readonly number[] = [],
+): { decision: "keep" | "drop"; reason: string; token_change?: number; cost_change?: number; luck?: number } {
+  if (base.score === undefined || prop.score === undefined) return { decision: "drop", reason: "No task was graded on both sides, so there is nothing to compare." };
+  const growth = (a?: number, b?: number) => (a && b !== undefined ? Math.round((b / a - 1) * 1000) / 1000 : undefined);
+  const token_change = growth(base.tokens, prop.tokens);
+  const cost_change = growth(base.cost_usd, prop.cost_usd);
+  const luck = luckOf(gains);
+  const numbers = { ...(token_change !== undefined ? { token_change } : {}), ...(cost_change !== undefined ? { cost_change } : {}), luck };
+
+  const pct = (x: number) => `${x >= 0 ? "+" : ""}${Math.round(x * 100)} %`;
+  const changes = [token_change !== undefined ? `tokens per task ${pct(token_change)}` : "", cost_change !== undefined ? `cost per task ${pct(cost_change)}` : ""].filter(Boolean);
+  const also = changes.length ? `, ${changes.join(", ")}` : "";
+  const scores = `${base.score} → ${prop.score}`;
+  const total = gains.reduce((a, b) => a + b, 0);
+  const allPriced = cost_change !== undefined && !base.unpriced && !prop.unpriced;
+  const change = allPriced ? cost_change : token_change;
+  // Without prices, neither the cached tokens nor the known part of the cost may hide what the new tokens save.
+  const hidden = !allPriced && ((prop.tokens_cached ?? 0) > (base.tokens_cached ?? 0) || (cost_change ?? 0) > 0);
+  const proven = savings.length >= MIN_PAIRS_FOR_SAVING && luckOf(savings.map((s) => s * 10)) <= rule.maxLuck;
+  if (rule.minSaving < 1 && change !== undefined && change <= -rule.minSaving && !hidden && proven && gains.every((g) => g > -0.001)) {
+    return { decision: "keep", reason: `No task scored lower (${scores}) and it costs less${also}.`, ...numbers };
+  }
+  if (total <= 0.001) return { decision: "drop", reason: `The score did not go up (${scores}${also}).`, ...numbers };
+
+  const over = [
+    ...(cost_change !== undefined && cost_change > rule.maxIncrease ? [`the cost per task grew ${pct(cost_change)}`] : []),
+    ...(!allPriced && token_change !== undefined && token_change > rule.maxIncrease ? [`tokens per task grew ${pct(token_change)}`] : []),
+  ];
+  if (over.length) return { decision: "drop", reason: `The score went up (${scores}) but ${over.join(" and ")}, over the ${pct(rule.maxIncrease)} allowed.`, ...numbers };
+  if (luck > rule.maxLuck) {
+    return {
+      decision: "drop",
+      reason: `The score went up (${scores}), but luck alone gives such a gain ${Math.round(luck * 100)} % of the time (limit ${Math.round(rule.maxLuck * 100)} %). More runs (--repeat) or more golden tasks give a clearer answer.`,
+      ...numbers,
+    };
+  }
+  return { decision: "keep", reason: `The score went up (${scores})${also}.`, ...numbers };
+}
+
+/** The proposal on top of the team files as they are now. Throws when both changed the same lines. */
+function rebaseFiles(root: string, cfg: Config, p: Proposal): void {
+  const original = p.original ?? Object.fromEntries(p.files.map((f) => [f.path, onDisk(root, f.path)])); // written by 0.5
+  const clash: string[] = [];
+  const files = p.files.map((f) => {
+    const [now, was] = [onDisk(root, f.path), original[f.path] ?? null];
+    if (now === was) return f;
+    const merged = mergeFile(cfg, f.path, now, was, f.content);
+    if (typeof merged !== "string") clash.push(f.path);
+    return { path: f.path, content: typeof merged === "string" ? merged : f.content };
+  });
+  if (clash.length) {
+    throw new ConfigError(`${clash.join(", ")} changed since proposal ${p.id} was written, in the same place. Turn it down with 'agentcrew propose --reject' and write a new one.`);
+  }
+  p.files = files;
+  p.original = Object.fromEntries(files.map((f) => [f.path, onDisk(root, f.path)]));
+}
+
+/** What `next` changed from `base`, on top of `current`. null = the file does not exist; undefined = conflict. */
+function mergeFile(cfg: Config, path: string, current: string | null, base: string | null, next: string | null): string | null | undefined {
+  if (current === base || current === next) return next;
+  if (current === null || base === null || next === null) return undefined;
+  const merged = mergeText(current, base, next);
+  if (merged !== undefined || path !== `${cfg.memory.dir}/lessons.md`) return merged;
+  // Lessons are a list: two additions at the end are no conflict.
+  const [b, n, c] = [base, next, current].map((t) => parseLessons(t).active) as [Lesson[], Lesson[], Lesson[]];
+  const has = (list: Lesson[], l: Lesson) => list.some((x) => x.text.trim().toLowerCase() === l.text.trim().toLowerCase());
+  return editLessons(current, { add: n.filter((l) => !has(b, l) && !has(c, l)), retire: b.filter((l) => !has(n, l)).map((l) => l.text) });
 }
 
 export async function tune(root: string, cfg: Config, opts: TuneOptions = {}): Promise<TuneReport> {
@@ -445,6 +620,7 @@ export async function tune(root: string, cfg: Config, opts: TuneOptions = {}): P
   const proposal = opts.id ? all.find((p) => p.id === opts.id) : all.filter((p) => p.status === "pending").at(-1);
   if (!proposal) throw new ConfigError(opts.id ? `No proposal '${opts.id}' in ${cfg.memory.dir}/proposals/.` : "No pending proposal: write one with 'agentcrew propose'.");
   if (proposal.applied) throw new ConfigError(`Proposal ${proposal.id} is already applied to the team.`);
+  rebaseFiles(root, cfg, proposal);
   const problems = checkProposal(root, cfg, proposal.files);
   if (problems.length) throw new ConfigError(`Proposal ${proposal.id} cannot be tested:\n${problems.map((p) => `- ${p}`).join("\n")}`);
 
@@ -453,62 +629,107 @@ export async function tune(root: string, cfg: Config, opts: TuneOptions = {}): P
   const repeat = opts.repeat ?? t.repeat;
   const runner = opts.runner ?? t.runner;
   const notes: string[] = [];
-  const edited = proposal.files.filter((f) => (existsSync(join(root, f.path)) ? sha1(readFileSync(join(root, f.path), "utf8")) : "") !== proposal.before[f.path]).map((f) => f.path);
-  if (edited.length) notes.push(`Changed since the proposal was written: ${edited.join(", ")}. The proposal replaces them as a whole.`);
+  // With n paired tasks, even a gain on every one of them comes from luck 1 time in 2^n: say so before spending two exams.
+  const tasks = opts.tasks?.length ?? loadGoldenTasks(root, cfg).filter((x) => !x.problems.length).length;
+  if (tasks && 0.5 ** (tasks * repeat) > t.max_luck) {
+    const enough = Math.ceil(Math.log2(1 / t.max_luck) / tasks);
+    throw new ConfigError(`${tasks} golden task(s) × ${repeat} run(s) cannot tell a better team from luck. Add golden tasks, or use --repeat ${enough}.`);
+  }
 
   const common = { tasks: opts.tasks, harness: opts.harness, runner, hooksCommand: opts.hooksCommand, scoreboard: false, now };
-  const baseRuns: EvalRun[] = [];
-  const propRuns: EvalRun[] = [];
+  const runs: { baseline: EvalRun; proposal: EvalRun }[] = [];
   for (let i = 1; i <= repeat; i++) {
     const n = repeat > 1 ? ` (${i}/${repeat})` : "";
-    opts.onProgress?.(`baseline${n}: the current team`);
-    baseRuns.push(await runEval(root, cfg, { ...common, label: `tune-${proposal.id}-baseline`, onProgress: (l) => opts.onProgress?.(`  ${l}`) }));
-    opts.onProgress?.(`proposal${n}: ${proposal.title}`);
-    propRuns.push(await runEval(root, cfg, { ...common, label: `tune-${proposal.id}-proposal`, overlay: proposal.files, onProgress: (l) => opts.onProgress?.(`  ${l}`) }));
+    const onProgress = (l: string) => opts.onProgress?.(`  ${l}`);
+    const runBaseline = () => {
+      opts.onProgress?.(`baseline${n}: the current team`);
+      return runEval(root, cfg, { ...common, label: `tune-${proposal.id}-baseline`, onProgress });
+    };
+    const runProposal = () => {
+      opts.onProgress?.(`proposal${n}: ${proposal.title}`);
+      return runEval(root, cfg, { ...common, label: `tune-${proposal.id}-proposal`, overlay: proposal.files, onProgress });
+    };
+    // Every other time the proposal goes first, so neither side always gets the fresher cache or rate limit.
+    if (i % 2) {
+      const baseline = await runBaseline();
+      runs.push({ baseline, proposal: await runProposal() });
+    } else {
+      const changed = await runProposal();
+      runs.push({ baseline: await runBaseline(), proposal: changed });
+    }
   }
-  const { all: baseTasks, ...baseline } = side(baseRuns);
-  const { all: propTasks, ...prop } = side(propRuns);
-  const verdict = decide(baseline, prop, t.max_cost_increase);
-  const harness = baseRuns[0]!.harness;
-  const ab: AbResult = { date: now.toISOString(), harness, runner, repeat, baseline, proposal: prop, ...(verdict.token_change !== undefined ? { token_change: verdict.token_change } : {}), decision: verdict.decision, reason: verdict.reason };
+  const { baseline, proposal: prop, gains, savings, skipped } = comparePairs(runs);
+  const verdict = decide(baseline, prop, gains, { maxIncrease: t.max_cost_increase, maxLuck: t.max_luck, minSaving: t.min_saving }, savings);
+  const harness = runs[0]!.baseline.harness;
+  const ab: AbResult = { date: now.toISOString(), harness, runner, repeat, baseline, proposal: prop, ...(skipped.length ? { skipped } : {}), ...verdict };
 
   // One scoreboard row per side, over all repeats.
   for (const [label, tasks] of [
-    [`tune ${proposal.id}: baseline`, baseTasks],
-    [`tune ${proposal.id}: proposal (${verdict.decision})`, propTasks],
+    [`tune ${proposal.id}: baseline`, runs.flatMap((r) => r.baseline.tasks)],
+    [`tune ${proposal.id}: proposal (${verdict.decision})`, runs.flatMap((r) => r.proposal.tasks)],
   ] as const) {
-    addScoreboardRow(root, cfg, { id: label, label, date: now.toISOString(), week: isoWeek(now), harness, tasks: [...tasks], summary: summarize([...tasks]) });
+    addScoreboardRow(root, cfg, { id: label, label, date: now.toISOString(), week: isoWeek(now), harness, tasks, summary: summarize(tasks) });
   }
 
   proposal.ab = ab;
   proposal.status = verdict.decision === "keep" ? "kept" : "dropped";
   let applied = false;
+  saveProposal(root, cfg, proposal); // the exams are paid for: keep their result whatever happens next
   if (verdict.decision === "keep" && !opts.noApply) {
-    applyProposal(root, cfg, proposal);
-    applied = true;
-    proposal.applied = true;
+    try {
+      applyProposal(root, proposal);
+      applied = true;
+    } catch (e) {
+      notes.push(`Kept, but not applied: ${(e as Error).message}`);
+    }
+  }
+  if (!applied) {
+    const what = verdict.decision === "keep" ? "Kept, not applied yet" : "Dropped";
+    appendChangelog(root, cfg.memory.dir, `${now.toISOString().slice(0, 10)} tune: ${proposal.title}. ${what}. ${verdict.reason} Proposal: ${cfg.memory.dir}/proposals/${proposal.id}.md.`);
   }
   saveProposal(root, cfg, proposal);
   return { proposal, ab, applied, notes };
 }
 
+function resync(root: string): void {
+  const planned = planAll(root, loadConfig(root));
+  applyChanges(root, planned, computeChanges(root, planned));
+}
+
 /**
- * Writes a kept proposal into the working tree, regenerates the native files and records the change with
- * its revert in the team changelog. Nothing is committed: the human reviews `git diff` and commits.
+ * Writes a kept proposal into the working tree, on top of what changed there since, regenerates the native files
+ * and records the change with its revert in the team changelog. Nothing is committed: the human reviews `git diff`.
  */
-export function applyProposal(root: string, cfg: Config, p: Proposal): void {
+export function applyProposal(root: string, p: Proposal): void {
+  const cfg = loadConfig(root); // as it is now: an exam takes hours
+  rebaseFiles(root, cfg, p);
+  const problems = checkProposal(root, cfg, p.files);
+  if (problems.length) throw new ConfigError(problems.join("; "));
+  p.replaced = Object.fromEntries(p.files.map((f) => [f.path, onDisk(root, f.path)]));
   for (const f of p.files) {
     mkdirSync(dirname(join(root, f.path)), { recursive: true });
     writeFileSync(join(root, f.path), f.content);
   }
-  const next = parseConfigText(readFileSync(findConfigFile(root)!, "utf8"), configRel(root));
-  const planned = planAll(root, next);
-  applyChanges(root, planned, computeChanges(root, planned));
-  const base = p.base.slice(0, 12);
-  const existed = p.files.filter((f) => p.before[f.path]).map((f) => f.path);
-  const created = p.files.filter((f) => !p.before[f.path]).map((f) => f.path);
-  const revert = [existed.length ? `git checkout ${base} -- ${existed.join(" ")}` : "", created.length ? `delete ${created.join(" ")}` : "", "agentcrew sync"].filter(Boolean).join(", then ");
-  appendChangelog(root, cfg.memory.dir, `${p.ab?.date.slice(0, 10) ?? p.date.slice(0, 10)} tune: ${p.title}. ${p.ab?.reason ?? ""} Proposal: ${cfg.memory.dir}/proposals/${p.id}.md. Revert: ${revert}.`);
+  p.applied = true;
+  resync(root);
+  appendChangelog(root, cfg.memory.dir, `${p.ab?.date.slice(0, 10) ?? p.date.slice(0, 10)} tune: ${p.title}. ${p.ab?.reason ?? ""} Proposal: ${cfg.memory.dir}/proposals/${p.id}.md. Revert: agentcrew revert ${p.id}`);
+}
+
+/** Takes an applied proposal back out of the team files, keeping what changed there since. */
+export function revertProposal(root: string, cfg: Config, p: Proposal): void {
+  if (!p.applied) throw new ConfigError(`Proposal ${p.id} is not applied.`);
+  if (!p.replaced) throw new ConfigError(`Proposal ${p.id} was applied by an older agentcrew: undo it with git, see ${cfg.memory.dir}/changelog.md.`);
+  const back = p.files.map((f) => ({ path: f.path, content: mergeFile(cfg, f.path, onDisk(root, f.path), f.content, p.replaced![f.path] ?? null) }));
+  const clash = back.filter((f) => f.content === undefined).map((f) => f.path);
+  if (clash.length) throw new ConfigError(`${clash.join(", ")} changed since, in the same place: undo it by hand, from the diff in ${cfg.memory.dir}/proposals/${p.id}.md.`);
+  for (const f of back) {
+    if (f.content === null) rmSync(join(root, f.path), { force: true });
+    else writeFileSync(join(root, f.path), f.content!);
+  }
+  p.applied = false;
+  p.status = "reverted";
+  saveProposal(root, cfg, p);
+  resync(root);
 }
 
 // ---------------------------------------------------------------- output
@@ -531,7 +752,7 @@ export function formatTune(r: TuneReport, cfg: Config): string {
   for (const n of r.notes) out.push(`Note: ${n}`);
   out.push("");
   if (r.applied) out.push(`Applied to the working tree and synced; recorded in ${cfg.memory.dir}/changelog.md. Review with 'git diff', then commit.`);
-  else if (r.ab.decision === "keep") out.push(`Not applied (--no-apply). Apply it later with 'agentcrew tune ${r.proposal.id} --apply'.`);
+  else if (r.ab.decision === "keep") out.push(`Not applied. Apply it later with 'agentcrew tune ${r.proposal.id} --apply'.`);
   else out.push("Nothing changed in the team.");
   out.push(`Details: ${cfg.memory.dir}/proposals/${r.proposal.id}.md`);
   return out.join("\n");
@@ -540,16 +761,17 @@ export function formatTune(r: TuneReport, cfg: Config): string {
 /** Lines to run the weekly loop from the OS scheduler. agentcrew does not schedule anything itself. */
 export function scheduleHint(root: string, cfg: Config): string {
   const cmd = cfg.hooks.command;
-  // tune runs even when propose writes nothing: a proposal left untested by an earlier run gets its test then.
+  const ps = (s: string) => `'${s.replace(/'/g, "''")}'`;
   return [
-    "# Weekly tuning: one proposal, then its A/B test. The machine needs the harness CLIs logged in,",
-    "# and cron's PATH must reach node, npx and the CLIs (set PATH= at the top of the crontab if not).",
+    "# Weekly tuning: a proposal every Monday at 06:00. Read it in two minutes, then run 'agentcrew tune' to test it,",
+    "# or 'agentcrew propose --reject'. The exam and the change to the team wait for you.",
+    "# The machine needs the harness CLIs logged in.",
     "",
-    "# Linux / macOS (crontab -e): Mondays at 06:00",
-    `0 6 * * 1 cd "${root}" && { ${cmd} propose; ${cmd} tune; }`,
+    "# Linux / macOS (crontab -e). cron's PATH must reach node, npx and the CLIs (set PATH= at the top if not):",
+    `0 6 * * 1 cd "${root}" && ${cmd} propose`,
     "",
-    "# Windows (Task Scheduler), from a terminal:",
-    `schtasks /Create /SC WEEKLY /D MON /ST 06:00 /TN agentcrew-tune /TR "cmd /c cd /d \\"${root}\\" && (${cmd} propose & ${cmd} tune)"`,
+    "# Windows, from PowerShell:",
+    `Register-ScheduledTask -TaskName agentcrew-propose -Trigger (New-ScheduledTaskTrigger -Weekly -DaysOfWeek Monday -At 06:00) -Action (New-ScheduledTaskAction -Execute cmd.exe -Argument ${ps(`/c ${cmd} propose`)} -WorkingDirectory ${ps(root)})`,
   ].join("\n");
 }
 
@@ -559,8 +781,7 @@ export function applyKept(root: string, cfg: Config, id: string): Proposal {
   if (!p) throw new ConfigError(`No proposal '${id}' in ${cfg.memory.dir}/proposals/.`);
   if (p.status !== "kept") throw new ConfigError(`Proposal ${id} is ${p.status}: only a kept proposal can be applied.`);
   if (p.applied) throw new ConfigError(`Proposal ${id} is already applied.`);
-  applyProposal(root, cfg, p);
-  p.applied = true;
+  applyProposal(root, p);
   saveProposal(root, cfg, p);
   return p;
 }

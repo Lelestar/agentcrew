@@ -10,6 +10,7 @@ import {
   lessonsPath,
   readJsonl,
   readLessons,
+  recordLessons,
   type ReviewEntry,
   reviewsPath,
   writeLessons,
@@ -136,14 +137,16 @@ export async function close(root: string, cfg: Config, opts: CloseOptions = {}):
   if (opts.dryRun) return { ...report, status: "dry-run" };
 
   const date = now.toISOString().slice(0, 10);
+  let revert = "";
   if (added.length || retired.length) {
+    revert = ` Revert: agentcrew revert ${recordLessons(root, cfg.memory.dir, "close", { added, retired }, now)}`;
     const text = readText(lessonsPath(root, cfg.memory.dir)) ?? "# Team lessons\n\n## Active\n\n## Retired\n";
     writeLessons(root, cfg.memory.dir, editLessons(text, { add: added.map((t) => ({ date, text: t })), retire: retired }));
   }
   appendChangelog(
     root,
     cfg.memory.dir,
-    `${date} close (scribe on ${scribe}): +${added.length} lesson(s), retired ${retired.length}. ${a.notes.replace(/\s+/g, " ").trim()}${added.length || retired.length ? ` Revert: git checkout -- ${cfg.memory.dir}/lessons.md ${cfg.memory.dir}/changelog.md` : ""}`,
+    `${date} close (scribe on ${scribe}): +${added.length} lesson(s), retired ${retired.length}. ${a.notes.replace(/\s+/g, " ").trim()}${revert}`,
   );
   markClosed();
   return { ...report, status: "applied" };

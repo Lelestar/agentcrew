@@ -172,7 +172,7 @@ export const codex: HarnessAdapter = {
   headless(req) {
     const lastFile = join(req.tmpDir, "last-message.txt");
     // "none": Codex has no switch to remove its shell; the prompt says not to use tools and the sandbox is read-only.
-    const sandbox = req.tools !== "edit" ? "read-only" : req.fullAccess ? "danger-full-access" : "workspace-write";
+    const sandbox = req.tools !== "edit" && req.tools !== "verify" ? "read-only" : req.fullAccess ? "danger-full-access" : "workspace-write";
     const args = ["exec", "--json", "--ephemeral", "--color", "never", "--skip-git-repo-check", "-s", sandbox, "-C", req.cwd, "-o", lastFile];
     if (req.schema) {
       const schemaFile = join(req.tmpDir, "schema.json");

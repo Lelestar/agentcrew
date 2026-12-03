@@ -167,6 +167,7 @@ export function addUsage(total: Usage, u: Usage | undefined): void {
   total.tokens_in += u.tokens_in;
   total.tokens_cached += u.tokens_cached;
   total.tokens_out += u.tokens_out;
+  if (u.unpriced) total.unpriced = (total.unpriced ?? 0) + u.unpriced;
   if (u.cost_usd !== undefined) total.cost_usd = Math.round(((total.cost_usd ?? 0) + u.cost_usd) * 10_000) / 10_000;
 }
 

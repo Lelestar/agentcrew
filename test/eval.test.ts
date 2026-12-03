@@ -2,7 +2,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { appendScoreboardRow, humanCorrections, isoWeek, lessonChurn, runEval } from "../src/commands/eval.js";
+import { appendScoreboardRow, humanCorrections, isoWeek, lessonChurn, runEval, summarize, type TaskResult } from "../src/commands/eval.js";
 import { detectSetup, init } from "../src/commands/init.js";
 import { loadConfig } from "../src/core/config.js";
 import { parseGoldenTask } from "../src/core/golden.js";
@@ -133,8 +133,8 @@ describe("agentcrew eval", { timeout: 60_000 }, () => {
     expect(cli.prompt("claude-edit")).toContain("Export a `work` constant");
     expect(cli.prompt("claude-edit")).not.toContain("A test covers it");
 
-    // The grader: read-only, sees the checklist and the agent's diff.
-    expect(cli.call("codex").args).toEqual(expect.arrayContaining(["-s", "read-only", "--output-schema"]));
+    // The grader: may run commands in the throwaway copy, sees the checklist and the agent's diff.
+    expect(cli.call("codex").args).toEqual(expect.arrayContaining(["-s", "workspace-write", "--output-schema"]));
     expect(cli.prompt("codex")).toContain("2. A test covers it");
     expect(cli.prompt("codex")).toContain("+export const work = 1;");
 
@@ -220,6 +220,49 @@ describe("agentcrew eval", { timeout: 60_000 }, () => {
       child.kill();
     });
     rmSync(dirname(wt.dir), { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  });
+
+  it("gives the exam a copy without history, where neither the checklists nor the solution can be found", () => {
+    const root = projectWithTask();
+    writeFileSync(join(root, "solution.js"), "export const work = 2;\n");
+    git(root, "add", "-A");
+    git(root, "commit", "-qm", "the real solution");
+    const wt = createTeamWorktree(root, loadConfig(root), { base: "HEAD~1", hooksCommand: "node x.js", purpose: "eval" });
+    const out = (...args: string[]) => spawnSync("git", args, { cwd: wt.dir, encoding: "utf8" }).stdout;
+    expect(out("rev-list", "--all", "--count").trim()).toBe("1");
+    expect(out("rev-list", "--all", "--objects")).not.toMatch(/evals\/golden\/|solution\.js/);
+    expect(existsSync(join(wt.dir, "package.json"))).toBe(true);
+    expect(removeTeamWorktree(root, wt)).toBeUndefined();
+  });
+
+  it("counts red proofs as a failed item, and uses the task's own proof commands", async () => {
+    const root = projectWithTask();
+    fakeClis();
+    vi.stubEnv("FAKE_AGENT_WRITE", "fail.flag"); // makes npm test fail
+    answer({ items: [{ n: 1, pass: true, evidence: "x" }, { n: 2, pass: true, evidence: "x" }], note: "" });
+    let run = await runEval(root, loadConfig(root), { hooksCommand: "node x.js" });
+    expect(run.tasks[0]).toMatchObject({ proofs_ok: false, score: 6.7 });
+    expect(run.tasks[0]!.items!.at(-1)).toMatchObject({ n: 3, pass: false, item: "The proof commands pass" });
+
+    writeFileSync(join(root, "evals/golden/add-work.md"), TASK.replace("timeout_min: 5", "timeout_min: 5\nproof: [node --version]"));
+    run = await runEval(root, loadConfig(root), { hooksCommand: "node x.js" });
+    expect(run.tasks[0]).toMatchObject({ proofs_ok: true, score: 10 });
+  });
+
+  it("lets a Claude grader run commands, but not edit", async () => {
+    const root = projectWithTask();
+    const cli = fakeClis();
+    vi.stubEnv("FAKE_AGENT_WRITE", "work.js");
+    answer({ items: [], note: "" });
+    await runEval(root, loadConfig(root), { harness: "codex", hooksCommand: "node x.js" });
+    const args = cli.call("claude").args;
+    expect(args).toEqual(expect.arrayContaining(["--tools", "Read,Grep,Glob,Bash,PowerShell"]));
+    expect(args).not.toContain("acceptEdits");
+  });
+
+  it("counts every REJECT of a task that was never accepted", () => {
+    const t = (reviews: number, rejects_before_accept: number | null) => ({ task: "x", title: "x", status: "done", harness: "codex", reviews, rejects_before_accept }) as TaskResult;
+    expect(summarize([t(3, null), t(2, 1), t(0, null)]).rounds).toBe(2);
   });
 
   it("refuses unknown tasks and projects without tasks", async () => {

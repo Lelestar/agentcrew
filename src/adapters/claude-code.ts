@@ -129,6 +129,8 @@ export const claudeCode: HarnessAdapter = {
     if (req.tools === "edit") {
       args.push("--permission-mode", "acceptEdits");
       if (req.allowShell) args.push("--allowedTools", "Bash,PowerShell");
+    } else if (req.tools === "verify") {
+      args.push("--permission-mode", "dontAsk", "--tools", "Read,Grep,Glob,Bash,PowerShell", "--allowedTools", "Bash,PowerShell");
     } else {
       args.push("--permission-mode", "dontAsk", "--tools", req.tools === "readonly" ? "Read,Grep,Glob" : "");
     }

@@ -11,7 +11,8 @@ import { init } from "./commands/init.js";
 import { addLesson, formatStats, lessonStats, planRetire, retireLessons } from "./commands/lessons.js";
 import { formatReview, review } from "./commands/review.js";
 import { formatRun, run } from "./commands/run.js";
-import { applyKept, formatPropose, formatTune, propose, scheduleHint, tune } from "./commands/tune.js";
+import { formatHistory, revert } from "./commands/revert.js";
+import { applyKept, formatPropose, formatTune, propose, rejectProposal, scheduleHint, tune } from "./commands/tune.js";
 import { ConfigError, loadConfig } from "./core/config.js";
 import { findProjectRoot } from "./core/fsutil.js";
 import { loadGoldenTasks } from "./core/golden.js";
@@ -45,12 +46,16 @@ Usage:
   agentcrew eval [task…] [--harness <harness>] [--label <name>] [--runner] [--keep] [--list]
                                  Golden-task exam: each task runs in a throwaway worktree with the current
                                  team, the other provider grades the checklist, a row goes to the scoreboard
-  agentcrew propose [--via <harness>] [--force] [--print-schedule]
+  agentcrew revert [<id>]        Undo a change to the team (lessons, kept proposals), also once committed.
+                                 Without an id: the latest changes
+  agentcrew propose [--via <harness>] [--force] [--print-schedule] | --reject [<proposal>]
                                  Weekly tuning, step 1: one proposed change to the team, from the scoreboard,
-                                 exams, reviews and runs, written to team/proposals/ and not applied
+                                 exams, reviews and runs, written to team/proposals/ and not applied.
+                                 Read it, then test it with 'tune' or turn it down with --reject
   agentcrew tune [<proposal>] [--harness <harness>] [--runner] [--repeat <n>] [--no-apply] [--apply]
                                  Weekly tuning, step 2: A/B exam, current team vs the proposal. Kept only if
-                                 the score goes up and tokens per task grow at most loops.tuning.max_cost_increase
+                                 the score clearly goes up and the cost per task grows at most
+                                 loops.tuning.max_cost_increase
                                  (exit 0 kept and applied to the working tree, 1 dropped, 2 error)
   agentcrew hook <name> --harness <claude-code|codex>
                                  Hook entry point (called by the harnesses, JSON on stdin)
@@ -92,6 +97,7 @@ async function main(argv: string[]): Promise<number> {
       kind: { type: "string" },
       plan: { type: "boolean" },
       force: { type: "boolean" },
+      reject: { type: "boolean" },
       "print-schedule": { type: "boolean" },
       repeat: { type: "string" },
       "no-apply": { type: "boolean" },
@@ -229,9 +235,19 @@ async function main(argv: string[]): Promise<number> {
         console.log(scheduleHint(root, cfg));
         return 0;
       }
+      if (values.reject) {
+        console.log(`Rejected: ${rejectProposal(root, cfg, rest[0]).id}. 'agentcrew propose' may write another one.`);
+        return 0;
+      }
       const r = await propose(root, cfg, { via: values.via, force: values.force });
       console.log(values.json ? JSON.stringify(r, null, 2) : formatPropose(r));
       return { written: 0, nothing: 1, refused: 1, error: 2 }[r.status];
+    }
+    case "revert": {
+      const root = projectRoot(cwd);
+      const cfg = loadConfig(root);
+      console.log(rest[0] ? revert(root, cfg, rest[0]) : formatHistory(root, cfg));
+      return 0;
     }
     case "tune": {
       const root = projectRoot(cwd);

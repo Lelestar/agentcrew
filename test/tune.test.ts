@@ -1,8 +1,12 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { checkProposal, decide, listProposals, type Proposal, propose, saveProposal, tune } from "../src/commands/tune.js";
+import type { EvalRun, TaskResult } from "../src/commands/eval.js";
+import { addLesson } from "../src/commands/lessons.js";
+import { formatHistory, revert } from "../src/commands/revert.js";
+import { type AbSide, checkProposal, comparePairs, decide, listProposals, luckOf, type Proposal, propose, rejectProposal, saveProposal, scheduleHint, tune } from "../src/commands/tune.js";
 import { loadConfig } from "../src/core/config.js";
+import { priceUsage } from "../src/core/headless.js";
 import { cleanHarnessEnv, fakeClis, type FakeRule, git, makeProject, script } from "./helpers.js";
 
 const read = (root: string, p: string) => readFileSync(join(root, p), "utf8");
@@ -45,12 +49,85 @@ describe("proposal rules", () => {
     expect(checkProposal(root, cfg, [{ path: "crew.config.yaml", content: `${conf}\nproof: []\n`.replace(/^proof:\n(\s+- .*\n)+/m, "") }])[0]).toMatch(/changes the exam|Cannot parse|proof/);
   });
 
+  it("freezes the grader's model and the critic's provider, not the team's models", () => {
+    const root = makeProject();
+    const cfg = loadConfig(root);
+    const conf = read(root, "crew.config.yaml");
+    const check = (from: string | RegExp, to: string) => {
+      const content = conf.replace(from, to);
+      expect(content).not.toBe(conf);
+      return checkProposal(root, cfg, [{ path: "crew.config.yaml", content }]);
+    };
+    expect(check(/^( {2}strong:.*)claude-code: \w+/m, "$1claude-code: haiku")[0]).toContain("the grader or its model");
+    expect(check(/^( {2}critic:.*)harness: other/m, "$1harness: same")[0]).toContain("the critic's provider");
+    expect(check(/^( {2}worker:.*)model: \w+/m, "$1model: strong")).toEqual([]);
+  });
+
+  const side = (score: number, tokens: number, cost_usd?: number, unpriced?: number): AbSide => ({ evals: [], tasks: 5, graded: 5, score, tokens, cost_usd, unpriced });
+  const rule = { maxIncrease: 0.1, maxLuck: 0.1, minSaving: 0.2 };
+  const up = [2, 2, 2, 2, 2];
+
   it("keeps a change only if the score goes up within the cost limit", () => {
-    const s = (score: number, tokens: number) => ({ evals: [], tasks: 2, graded: 2, score, tokens });
-    expect(decide(s(5, 1000), s(7, 1050), 0.1)).toMatchObject({ decision: "keep", token_change: 0.05 });
-    expect(decide(s(5, 1000), s(7, 1200), 0.1)).toMatchObject({ decision: "drop", reason: expect.stringContaining("+20 %") });
-    expect(decide(s(5, 1000), s(5, 500), 0.1).decision).toBe("drop");
-    expect(decide(s(5, 1000), { ...s(9, 1000), graded: 1 }, 0.1).reason).toContain("Not comparable");
+    expect(decide(side(5, 1000), side(7, 1050), up, rule)).toMatchObject({ decision: "keep", token_change: 0.05 });
+    expect(decide(side(5, 1000), side(7, 1200), up, rule)).toMatchObject({ decision: "drop", reason: expect.stringContaining("+20 %") });
+    expect(decide(side(5, 1000), side(5, 500), [0, 0, 0, 0, 0], rule).decision).toBe("drop");
+    expect(decide({ evals: [], tasks: 1, graded: 0 }, side(5, 1), [], rule).reason).toContain("nothing to compare");
+  });
+
+  it("counts dollars, so a bigger model at equal tokens does not pass as free", () => {
+    expect(decide(side(5, 1000, 0.1), side(7, 1000, 1), up, rule)).toMatchObject({ decision: "drop", cost_change: 9 });
+    // All priced: cheaper in dollars is enough, whatever the tokens. Partly priced: the tokens count too.
+    expect(decide(side(5, 1000, 1), side(7, 1500, 0.8), up, rule).decision).toBe("keep");
+    expect(decide(side(5, 1000, 1, 500), side(7, 1500, 0.8, 500), up, rule).decision).toBe("drop");
+
+    const cfg = loadConfig(makeProject());
+    cfg.prices = { "gpt-x": { input: 2, cached: 0.2, output: 10 } };
+    const usage = { tokens_in: 100_000, tokens_cached: 1_000_000, tokens_out: 10_000 };
+    expect(priceUsage(cfg, "gpt-x", usage)).toEqual({ ...usage, cost_usd: 0.5 });
+    expect(priceUsage(cfg, undefined, usage)).toEqual({ ...usage, unpriced: 110_000 });
+    expect(priceUsage(cfg, "gpt-x", { ...usage, cost_usd: 3 })).toMatchObject({ cost_usd: 3 });
+  });
+
+  it("keeps the same work for clearly less, if no task scores lower over enough comparisons", () => {
+    const same = Array<number>(10).fill(0);
+    const cheaper = Array<number>(10).fill(0.3);
+    const [base, prop] = [side(10, 1000, 1), side(10, 1000, 0.7)];
+    expect(decide(base, prop, same, rule, cheaper)).toMatchObject({ decision: "keep", reason: expect.stringContaining("costs less") });
+    expect(decide(base, prop, same.slice(1), rule, cheaper.slice(1)).decision).toBe("drop"); // too few comparisons
+    expect(decide(base, prop, [...same.slice(1), -1], rule, cheaper).decision).toBe("drop"); // one task got worse
+    expect(decide(base, side(10, 1000, 0.9), same, rule, cheaper).decision).toBe("drop"); // too small
+    expect(decide(base, prop, same, rule, [3, ...Array<number>(9).fill(-0.01)]).decision).toBe("drop"); // one lucky run
+    expect(decide(base, prop, same, { ...rule, minSaving: 1 }, cheaper).decision).toBe("drop");
+    // No prices: fewer new tokens do not count if more are re-read from the cache.
+    const tokens = (t: number, tokens_cached: number) => ({ ...side(10, t), tokens_cached });
+    expect(decide(tokens(1000, 5000), tokens(700, 5000), same, rule, cheaper).decision).toBe("keep");
+    expect(decide(tokens(1000, 5000), tokens(700, 9000), same, rule, cheaper).decision).toBe("drop");
+  });
+
+  it("does not take luck for progress", () => {
+    expect(luckOf([2, 2, 2, 2, 2])).toBe(0.031);
+    expect(luckOf([2, -2])).toBe(0.75);
+    expect(luckOf([0, 0, 1])).toBe(0.5);
+    const gains = [3, -2, 2, -1, 0];
+    expect(decide(side(5, 1000), side(5.4, 1000), gains, rule)).toMatchObject({ decision: "drop", reason: expect.stringContaining("luck") });
+    expect(decide(side(5, 1000), side(5.4, 1000), gains, { ...rule, maxLuck: 1 }).decision).toBe("keep");
+  });
+
+  it("compares the tasks graded on both sides; a team that cannot start scores 0", () => {
+    const run = (tasks: Partial<TaskResult>[]) => ({ id: "x", tasks: tasks.map((t) => ({ status: "done", ...t })) }) as EvalRun;
+    const usage = (tokens_in: number) => ({ tokens_in, tokens_cached: 0, tokens_out: 0 });
+    const r = comparePairs([
+      {
+        baseline: run([{ task: "a", score: 5, usage: usage(100) }, { task: "b", score: 9 }, { task: "c", score: 8, usage: usage(900) }]),
+        proposal: run([{ task: "a", score: 6, usage: usage(110) }, { task: "b", status: "grader-error" as TaskResult["status"] }, { task: "c", status: "setup-error" }]),
+      },
+    ]);
+    expect(r.skipped).toEqual(["b"]);
+    expect(r.gains).toEqual([1, -8]);
+    expect(r.savings).toHaveLength(1);
+    expect(r.savings[0]).toBeCloseTo(-0.1);
+    expect(r.baseline).toMatchObject({ score: 6.5, graded: 2, tokens: 100 }); // c has no usage on one side
+    expect(r.proposal).toMatchObject({ score: 3, graded: 2, tokens: 110 });
   });
 });
 
@@ -63,7 +140,15 @@ describe("agentcrew propose + tune", { timeout: 180_000 }, () => {
       ...exam,
     ]);
     const cfg = loadConfig(root);
+    mkdirSync(join(root, "evals/results"), { recursive: true });
+    const items = [{ n: 2, item: "SECRET ITEM", pass: false, evidence: "SECRET EVIDENCE", cause: "wrong" }];
+    writeFileSync(join(root, "evals/results/old.json"), JSON.stringify({ id: "old", tasks: [{ task: "add-work", status: "done", score: 5, items, note: "SECRET NOTE" }], summary: { tasks: 1, graded: 1, score: 5 } }));
     const p = await propose(root, cfg, { now: new Date("2026-12-07T06:00:00Z") });
+    // It learns where points are lost, never the checklist, and works in a copy without the exam.
+    expect(cli.prompt("claude")).toContain("add-work: 5, failed items 2 (wrong)");
+    expect(cli.prompt("claude")).not.toContain("SECRET");
+    expect(cli.call("claude").seen.evals).toBe(false);
+    expect(cli.call("claude").cwd).not.toBe(root);
     expect(p).toMatchObject({ status: "written", proposal: { id: "2026-12-07-add-a-magic-skill", status: "pending", files: [SKILL] } });
     expect(cli.prompt("claude")).toContain("## Scoreboard");
     expect(cli.prompt("claude")).toContain("## .crew/roles/lead.md");
@@ -73,18 +158,29 @@ describe("agentcrew propose + tune", { timeout: 180_000 }, () => {
     // One change at a time.
     expect((await propose(root, cfg)).status).toBe("refused");
 
-    const r = await tune(root, cfg, { ...HOOKS, now: new Date("2026-12-07T07:00:00Z") });
+    // One task says nothing: refused before any exam is paid for.
+    await expect(tune(root, cfg, HOOKS)).rejects.toThrow("--repeat 4");
+    const r = await tune(root, cfg, { ...HOOKS, repeat: 4, now: new Date("2026-12-07T07:00:00Z") });
     expect(r.ab).toMatchObject({ decision: "keep", baseline: { score: 5 }, proposal: { score: 10 }, token_change: 0 });
     expect(r.applied).toBe(true);
     expect(read(root, SKILL.path)).toBe(SKILL.content);
     expect(existsSync(join(root, ".claude/skills/magic/SKILL.md"))).toBe(true);
-    expect(read(root, "team/changelog.md")).toMatch(/tune: Add a magic skill\. The score went up \(5 → 10\).*Revert: delete \.crew\/skills\/magic\/SKILL\.md, then agentcrew sync\./);
-    expect(read(root, "team/scoreboard.md")).toContain("| 2026-W50 · tune 2026-12-07-add-a-magic-skill: proposal (keep) | 10/10 (1/1)");
+    expect(read(root, "team/changelog.md")).toMatch(/tune: Add a magic skill\. The score went up \(5 → 10\).*Revert: agentcrew revert 2026-12-07-add-a-magic-skill/);
+    expect(read(root, "team/scoreboard.md")).toContain("| 2026-W50 · tune 2026-12-07-add-a-magic-skill: proposal (keep) | 10/10 (4/4)");
     expect(listProposals(root, cfg)[0]).toMatchObject({ status: "kept", applied: true });
     expect(read(root, "team/proposals/2026-12-07-add-a-magic-skill.md")).toContain("Decision: **keep**");
 
     // A kept change settles for a week before the next proposal.
     expect((await propose(root, cfg, { now: new Date("2026-12-09T06:00:00Z") })).status).toBe("refused");
+
+    // It can be undone, also once committed.
+    git(root, "add", "-A");
+    git(root, "commit", "-qm", "tuned");
+    expect(formatHistory(root, cfg)).toContain("2026-12-07-add-a-magic-skill");
+    revert(root, cfg, "2026-12-07-add-a-magic-skill");
+    expect(existsSync(join(root, SKILL.path))).toBe(false);
+    expect(existsSync(join(root, ".claude/skills/magic/SKILL.md"))).toBe(false);
+    expect(listProposals(root, cfg)[0]).toMatchObject({ status: "reverted", applied: false });
   });
 
   it("drops a proposal that does not raise the score, and changes nothing", async () => {
@@ -101,16 +197,75 @@ describe("agentcrew propose + tune", { timeout: 180_000 }, () => {
       change: "c",
       expected: "e",
       files: [{ path: ".crew/roles/worker.md", content: "You are a careful worker.\n" }],
-      before: {},
       proposer: { harness: "claude-code" },
       status: "pending",
     };
     saveProposal(root, cfg, p);
     const worker = read(root, ".crew/roles/worker.md");
-    const r = await tune(root, cfg, HOOKS);
+    const r = await tune(root, cfg, { ...HOOKS, repeat: 4 });
     expect(r.ab).toMatchObject({ decision: "drop", reason: expect.stringContaining("did not go up (5 → 5") });
     expect(r.applied).toBe(false);
     expect(read(root, ".crew/roles/worker.md")).toBe(worker);
     expect(listProposals(root, cfg)[0]!.status).toBe("dropped");
+    expect(read(root, "team/changelog.md")).toContain("tune: Reword the worker. Dropped.");
+  });
+
+  it("merges a kept proposal with lessons added since, and revert keeps them too", async () => {
+    const root = projectWithExam();
+    fakeClis();
+    const lessons = "## Active\n- [2026-12-01] Old rule\n\n## Retired\n";
+    writeFileSync(join(root, "team/lessons.md"), lessons);
+    script(exam.map((r) => (r.if_file ? { ...r, if_file: ".claude/skills/magic/SKILL.md" } : r)));
+    const cfg = loadConfig(root);
+    saveProposal(root, cfg, {
+      id: "p1",
+      date: "2026-12-07T06:00:00Z",
+      base: "HEAD",
+      title: "Two files",
+      problem: "p",
+      change: "c",
+      expected: "e",
+      files: [SKILL, { path: "team/lessons.md", content: lessons.replace("Old rule", "Old rule\n- [2026-12-07] Proposed rule") }],
+      original: { [SKILL.path]: null, "team/lessons.md": lessons },
+      proposer: { harness: "claude-code" },
+      status: "pending",
+    });
+    addLesson(root, cfg, "Human rule", new Date("2026-12-08T00:00:00Z"));
+    const r = await tune(root, cfg, { ...HOOKS, repeat: 4 });
+    expect(r).toMatchObject({ applied: true, notes: [] });
+    for (const rule of ["Old rule", "Proposed rule", "Human rule"]) expect(read(root, "team/lessons.md")).toContain(rule);
+    revert(root, cfg, "p1");
+    expect(read(root, "team/lessons.md")).not.toContain("Proposed rule");
+    for (const rule of ["Old rule", "Human rule"]) expect(read(root, "team/lessons.md")).toContain(rule);
+  });
+
+  it("lets the human turn a proposal down before the exam, and schedules only the proposal", () => {
+    const root = makeProject();
+    const cfg = loadConfig(root);
+    saveProposal(root, cfg, { id: "p1", date: "2026-12-07T06:00:00Z", base: "HEAD", title: "T", problem: "p", change: "c", expected: "e", files: [SKILL], proposer: { harness: "codex" }, status: "pending" });
+    rejectProposal(root, cfg);
+    expect(listProposals(root, cfg)[0]!.status).toBe("rejected");
+    expect(read(root, "team/changelog.md")).toContain("Rejected by the human");
+    expect(() => rejectProposal(root, cfg)).toThrow("No pending proposal");
+    const lines = scheduleHint(root, cfg).split("\n").filter((l) => !l.startsWith("#"));
+    expect(lines.join("\n")).toContain("agentcrew propose");
+    expect(lines.join("\n")).not.toContain("agentcrew tune");
+  });
+});
+
+describe("agentcrew revert", () => {
+  it("undoes a lesson change after a commit, once, and keeps later ones", () => {
+    const root = makeProject();
+    const cfg = loadConfig(root);
+    addLesson(root, cfg, "First rule", new Date("2026-12-01T10:00:00Z"));
+    addLesson(root, cfg, "Second rule", new Date("2026-12-02T10:00:00Z"));
+    git(root, "add", "-A");
+    git(root, "commit", "-qm", "lessons");
+    expect(formatHistory(root, cfg)).toContain("human-20261201-100000");
+    revert(root, cfg, "human-20261201-100000");
+    expect(read(root, "team/lessons.md")).not.toContain("First rule");
+    expect(read(root, "team/lessons.md")).toContain("Second rule");
+    expect(() => revert(root, cfg, "human-20261201-100000")).toThrow("already reverted");
+    expect(() => revert(root, cfg, "nope")).toThrow("No change 'nope'");
   });
 });
