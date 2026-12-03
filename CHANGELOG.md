@@ -3,7 +3,6 @@
 ## 0.10.0
 
 - `agentcrew weekly`: the two-minute weekly read. Exam score, cost, reviews, weakest role, best change, unused lessons and the next step, from the team's own files and without a model call.
-- `agentcrew propose --mine "<title>"`: test your own change to the team. Your uncommitted edits to the team files become a proposal, and `tune` puts them back if they win the exam.
 - `agentcrew eval --parallel <n>` (or `eval.parallel`, also used by `tune`) runs several golden tasks at the same time.
 
 ## 0.9.0

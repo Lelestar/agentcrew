@@ -12,7 +12,7 @@ import { addLesson, formatStats, lessonStats, planRetire, retireLessons } from "
 import { formatReview, review } from "./commands/review.js";
 import { formatRun, run } from "./commands/run.js";
 import { formatHistory, revert } from "./commands/revert.js";
-import { applyKept, formatPropose, formatTune, propose, proposeMine, rejectProposal, scheduleHint, tune } from "./commands/tune.js";
+import { applyKept, formatPropose, formatTune, propose, rejectProposal, scheduleHint, tune } from "./commands/tune.js";
 import { weekly } from "./commands/weekly.js";
 import { ConfigError, loadConfig } from "./core/config.js";
 import { findProjectRoot } from "./core/fsutil.js";
@@ -50,11 +50,10 @@ Usage:
                                  team, the other provider grades the checklist, a row goes to the scoreboard
   agentcrew revert [<id>]        Undo a change to the team (lessons, kept proposals), also once committed.
                                  Without an id: the latest changes
-  agentcrew propose [--via <harness>] [--force] [--print-schedule] | --mine "<title>" | --reject [<proposal>]
+  agentcrew propose [--via <harness>] [--force] [--print-schedule] | --reject [<proposal>]
                                  Weekly tuning, step 1: one proposed change to the team, from the scoreboard,
                                  exams, reviews and runs, written to team/proposals/ and not applied.
-                                 Read it, then test it with 'tune' or turn it down with --reject.
-                                 --mine: the proposal is your own uncommitted edits to the team files
+                                 Read it, then test it with 'tune' or turn it down with --reject
   agentcrew tune [<proposal>] [--harness <harness>] [--runner] [--repeat <n>] [--no-apply] [--apply]
                                  Weekly tuning, step 2: A/B exam, current team vs the proposal. Kept only if
                                  the score clearly goes up and the cost per task grows at most
@@ -109,7 +108,6 @@ async function main(argv: string[]): Promise<number> {
       plan: { type: "boolean" },
       force: { type: "boolean" },
       reject: { type: "boolean" },
-      mine: { type: "string" },
       parallel: { type: "string" },
       "print-schedule": { type: "boolean" },
       repeat: { type: "string" },
@@ -254,7 +252,7 @@ async function main(argv: string[]): Promise<number> {
         console.log(`Rejected: ${rejectProposal(root, cfg, rest[0]).id}. 'agentcrew propose' may write another one.`);
         return 0;
       }
-      const r = values.mine === undefined ? await propose(root, cfg, { via: values.via, force: values.force }) : proposeMine(root, cfg, values.mine, { force: values.force });
+      const r = await propose(root, cfg, { via: values.via, force: values.force });
       console.log(values.json ? JSON.stringify(r, null, 2) : formatPropose(r));
       return { written: 0, nothing: 1, refused: 1, error: 2 }[r.status];
     }

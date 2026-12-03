@@ -35,24 +35,7 @@ agentcrew checks this and refuses such a proposal.
 
 The proposal goes to `team/proposals/<date>-<title>.md`, with the diff. Nothing is applied. `propose` refuses to write another one while a proposal is untested, or while a kept one is less than `loops.tuning.min_days_between` days old (7). That is the article's "one change per week". `--force` overrides it.
 
-### Your own idea: `--mine`
-
-Edit the team files yourself (config, role prompts, skills), do not commit, then:
-
-```sh
-agentcrew propose --mine "Lead at xhigh"
-agentcrew tune
-```
-
-Your edits move into a proposal and the committed team comes back, so the exam compares the two. If yours wins, `tune` puts the edits back. If not, they stay readable in `team/proposals/`. The rules above apply: to try another effort for the lead, for example, do not change the `strong` alias, which the grader uses too. Add one:
-
-```yaml
-models:
-  strong: { claude-code: opus, effort: high }
-  deep:   { claude-code: opus, effort: xhigh }
-roles:
-  lead:   { mode: main, model: deep, access: edit, max_files: 1 }
-```
+To try an idea of your own, edit the team files and compare two exams: `eval` uses the current team, committed or not. Run `agentcrew eval --label before`, make the change, run `agentcrew eval --label after`, then compare the two rows in `team/scoreboard.md`.
 
 ## `agentcrew tune`
 

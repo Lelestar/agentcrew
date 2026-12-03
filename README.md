@@ -37,7 +37,7 @@ Before `sync`, check the proof commands in `crew.config.yaml`. Commit the genera
 | `agentcrew close` | Turns recent failures and reviewer lessons into rules in `team/lessons.md`. |
 | `agentcrew lessons list\|retire` | Shows which lessons reviews still find relevant, and retires the stale ones. |
 | `agentcrew eval` | Runs the golden tasks with the current team. The other provider grades them, and the score goes to `team/scoreboard.md`. |
-| `agentcrew propose` / `tune` | One proposed team change, the team's or yours, then an A/B exam that keeps it or drops it. |
+| `agentcrew propose` / `tune` | One proposed team change, then an A/B exam that keeps it or drops it. |
 | `agentcrew weekly` | Is the team getting better? A few lines to read once a week. |
 
 ## Documentation

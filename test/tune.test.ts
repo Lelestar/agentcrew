@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { EvalRun, TaskResult } from "../src/commands/eval.js";
 import { addLesson } from "../src/commands/lessons.js";
 import { formatHistory, revert } from "../src/commands/revert.js";
-import { type AbSide, checkProposal, comparePairs, decide, listProposals, luckOf, type Proposal, propose, proposeMine, rejectProposal, saveProposal, scheduleHint, tune } from "../src/commands/tune.js";
+import { type AbSide, checkProposal, comparePairs, decide, listProposals, luckOf, type Proposal, propose, rejectProposal, saveProposal, scheduleHint, tune } from "../src/commands/tune.js";
 import { weekly } from "../src/commands/weekly.js";
 import { loadConfig } from "../src/core/config.js";
 import { priceUsage } from "../src/core/headless.js";
@@ -252,50 +252,6 @@ describe("agentcrew propose + tune", { timeout: 180_000 }, () => {
     const lines = scheduleHint(root, cfg).split("\n").filter((l) => !l.startsWith("#"));
     expect(lines.join("\n")).toContain("agentcrew propose");
     expect(lines.join("\n")).not.toContain("agentcrew tune");
-  });
-});
-
-describe("agentcrew propose --mine", { timeout: 180_000 }, () => {
-  it("tests the human's own edits against the committed team, and puts them back if they win", async () => {
-    const root = projectWithExam();
-    fakeClis();
-    script(exam);
-    const cfg = loadConfig(root);
-    expect(proposeMine(root, cfg, "Magic").status).toBe("nothing");
-
-    const worker = read(root, ".crew/roles/worker.md");
-    mkdirSync(join(root, ".crew/skills/magic"), { recursive: true });
-    writeFileSync(join(root, SKILL.path), SKILL.content);
-    writeFileSync(join(root, ".crew/roles/worker.md"), "You are a careful worker.\n");
-    writeFileSync(join(root, "notes.txt"), "not a team file\n");
-    addLesson(root, cfg, "Not part of it");
-    git(root, "add", ".crew/roles/worker.md");
-    const r = proposeMine(root, cfg, "Magic skill", { now: new Date("2026-12-07T06:00:00Z") });
-    expect(r).toMatchObject({ status: "written", proposal: { id: "2026-12-07-magic-skill", proposer: { harness: "human" } } });
-    expect(r.proposal!.files.map((f) => f.path).sort()).toEqual([".crew/roles/worker.md", SKILL.path]);
-
-    // The team is back to the committed one, other work is untouched.
-    expect(existsSync(join(root, SKILL.path))).toBe(false);
-    expect(read(root, ".crew/roles/worker.md")).toBe(worker);
-    expect(read(root, "notes.txt")).toBe("not a team file\n");
-    expect(read(root, "team/lessons.md")).toContain("Not part of it");
-    expect(proposeMine(root, cfg, "Another").status).toBe("refused");
-
-    const t = await tune(root, cfg, { ...HOOKS, repeat: 4 });
-    expect(t).toMatchObject({ applied: true, ab: { decision: "keep" } });
-    expect(read(root, SKILL.path)).toBe(SKILL.content);
-    expect(read(root, ".crew/roles/worker.md")).toBe("You are a careful worker.\n");
-  });
-
-  it("refuses edits to the exam and leaves them in place", () => {
-    const root = projectWithExam();
-    const file = join(root, "crew.config.yaml");
-    const edited = "version: 1\neval: { timeout_min: 5 }\n";
-    writeFileSync(file, edited);
-    const r = proposeMine(root, loadConfig(root), "Shorter exam");
-    expect(r).toMatchObject({ status: "error", message: expect.stringContaining("changes the exam") });
-    expect(read(root, "crew.config.yaml")).toBe(edited);
-    expect(listProposals(root, loadConfig(root))).toEqual([]);
   });
 });
 
