@@ -184,6 +184,7 @@ export function agentsMdBlock(ir: TeamIR, cfg: Config): string {
   if (cfg.hooks.verify_before_stop.enabled && cfg.proof.length) {
     out.push(`A hook re-runs the proof when you finish; while it fails you will be sent back (up to ${cfg.hooks.verify_before_stop.max_attempts} times, then the human takes over).`);
   }
+  out.push("If PowerShell refuses `npm` or `npx` (\"running scripts is disabled\"), write `npm.cmd` or `npx.cmd`.");
   out.push(`Review loop: at most ${cfg.loops.fix_rounds} fix rounds after a REJECT, then escalate to the human.`);
   out.push("");
   out.push("### Team memory");

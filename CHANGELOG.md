@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.11.1
+
+- Agents are told to use `npm.cmd` and `npx.cmd` when PowerShell refuses `npm` and `npx`. Run `agentcrew sync` after updating.
+
 ## 0.11.0
 
 - `/learn` in Claude Code (`$learn` in Codex) replaces the `close-run` skill. It turns your corrections, the failed commands and the critic's remarks into a few proposed lessons, and records only those you accept.

@@ -211,7 +211,6 @@ describe("hooks end to end", () => {
     expect(() => learnApply(root, cfg, now)).toThrow("agentcrew learn");
 
     const add = [{ rule: 'Say "no" to `$x`', from: "correction" }, { rule: "From the critic", from: "critic" }];
-    mkdirSync(join(root, ".crew/.state"), { recursive: true });
     writeFileSync(join(root, ".crew/.state/learn.json"), JSON.stringify({ until: now.toISOString(), add, retire: [1] }));
     expect(learnApply(root, cfg, now)).toContain("agentcrew revert learn-20261204-100000");
     const lessons = parseLessons(read(root, "team/lessons.md"));

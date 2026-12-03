@@ -16,6 +16,8 @@
 
 Codex starts hook commands in PowerShell. There, `npx` resolves to `npx.ps1`, which Windows refuses to run under its default execution policy (`Restricted`). The default hooks call `node`, which is not affected. If `hooks.command` starts with `npx`, Codex gets a Windows variant that calls `npx.cmd`. For any other script, set `hooks.command_windows`.
 
+Your own PowerShell can refuse `npm` and `npx` for the same reason: write `npm.cmd` and `npx.cmd`.
+
 ### Codex sandbox
 
 Hooks are not affected: Codex runs them outside its sandbox. Commands the agent runs itself, such as the critic's `agentcrew review`, run inside it:

@@ -1,4 +1,4 @@
-import { readFileSync, rmSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
 import { type Config, ConfigError } from "../core/config.js";
@@ -17,8 +17,9 @@ const AcceptedSchema = z.object({
   retire: z.array(z.number().int()).default([]),
 });
 
-/** `agentcrew learn`: what the agent needs to propose lessons. Calls no model and writes nothing. */
+/** `agentcrew learn`: what the agent needs to propose lessons. Calls no model and changes no lesson. */
 export function learnBrief(root: string, cfg: Config, now = new Date()): string {
+  mkdirSync(join(root, STATE_DIR), { recursive: true }); // for the agent's LEARN_FILE
   const active = readLessons(root, cfg.memory.dir).active.map((l) => l.text);
   return [
     "# Lessons to propose to the human",
