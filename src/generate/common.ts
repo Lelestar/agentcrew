@@ -1,5 +1,6 @@
+import type { PlannedFile } from "../adapters/types.js";
 import { type Config, type HarnessId, resolveRoleHarness } from "../core/config.js";
-import { resolveProofCommand } from "../core/proof.js";
+import { describeProof } from "../core/proof.js";
 import type { RoleIR, TeamIR } from "../core/roles.js";
 import type { HookName } from "../hooks/types.js";
 
@@ -70,6 +71,15 @@ export function mergeHookTable(existing: unknown, ours: HookTable): HookTable {
     table[event] = [...(table[event] ?? []), ...groups];
   }
   return table;
+}
+
+/** For a harness that is no longer enabled: its hooks file without agentcrew's hooks, if it still has some. */
+export function withoutHooks(path: string, text: string | undefined): PlannedFile[] {
+  if (!text?.includes("agentcrew")) return [];
+  const doc = parseJsonObject(text, path);
+  const hooks = mergeHookTable(doc.hooks, {});
+  if (JSON.stringify(hooks) === JSON.stringify(doc.hooks ?? {})) return [];
+  return [{ path, content: `${JSON.stringify({ ...doc, hooks }, null, 2)}\n`, ownership: "merged" }];
 }
 
 export function parseJsonObject(text: string | undefined, path: string): Record<string, unknown> {
@@ -154,7 +164,7 @@ export function agentsMdBlock(ir: TeamIR, cfg: Config): string {
   out.push('### Proof — what "done" means');
   if (cfg.proof.length) {
     out.push("Run every command below and paste the last lines of its output:");
-    for (const c of cfg.proof) out.push(`- \`${resolveProofCommand(c)}\``);
+    for (const c of cfg.proof) out.push(`- ${describeProof(c)}`);
   } else {
     out.push("_No proof commands configured yet (crew.config.yaml → proof)._");
   }

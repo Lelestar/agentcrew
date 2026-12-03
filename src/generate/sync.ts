@@ -6,7 +6,7 @@ import type { PlannedFile } from "../adapters/types.js";
 import type { Config } from "../core/config.js";
 import { normalizeEol, readText, writeText } from "../core/fsutil.js";
 import { CREW_DIR, loadTeam } from "../core/roles.js";
-import { agentsMdBlock, GENERATED_NOTE, upsertManagedBlock } from "./common.js";
+import { agentsMdBlock, GENERATED_NOTE, upsertManagedBlock, withoutHooks } from "./common.js";
 
 export const MANIFEST = `${CREW_DIR}/generated.json`;
 
@@ -33,6 +33,7 @@ export function planAll(root: string, cfg: Config): PlannedFile[] {
     { path: "AGENTS.md", content: upsertManagedBlock(read("AGENTS.md"), agentsMdBlock(ir, cfg), "top"), ownership: "merged" },
   ];
   for (const h of cfg.harnesses) files.push(...ADAPTERS[h].plan(ir, cfg, read));
+  for (const a of Object.values(ADAPTERS)) if (!cfg.harnesses.includes(a.id)) files.push(...withoutHooks(a.hooksFile, read(a.hooksFile)));
   const seen = new Set<string>();
   for (const f of files) {
     if (seen.has(f.path)) throw new Error(`Two generators want to write ${f.path}`);

@@ -22,6 +22,14 @@ export function resolveProofCommand(cmd: ProofCommand, platform: Platform = curr
   return cmd[platform] ?? cmd.run;
 }
 
+/** How to write a proof command in generated files: the same text whatever OS ran `sync`. */
+export function describeProof(cmd: ProofCommand): string {
+  if (typeof cmd === "string") return `\`${cmd}\``;
+  const names = { windows: "Windows", macos: "macOS", linux: "Linux" } as const;
+  const variants = (Object.keys(names) as Platform[]).filter((p) => cmd[p] && cmd[p] !== cmd.run).map((p) => `${names[p]}: \`${cmd[p]}\``);
+  return `\`${cmd.run}\`${variants.length ? ` (${variants.join(", ")})` : ""}`;
+}
+
 /**
  * Runs proof commands in order within a total time budget.
  * Stops at the first failure (later commands are reported as skipped).

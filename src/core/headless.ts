@@ -65,13 +65,12 @@ export async function runAgent(
   const started = Date.now();
   const fail = (error: string, usage?: Usage): HeadlessOutcome<string> => ({ ok: false, error, harness, model: req.model, usage, durationMs: Date.now() - started });
   const exe = findExecutable(bin.command);
-  if (!exe) {
-    return fail(`${adapter.displayName} CLI not found ('${bin.command}' from ${bin.source}). Install it, or set binaries.${harness} in crew.config.yaml or ${adapter.cli.envVar}.`);
-  }
+  if (!exe) return fail(missingCli(cfg, harness)!);
   const tmpDir = mkdtempSync(join(tmpdir(), "agentcrew-"));
   try {
     const inv = adapter.headless({ ...req, tmpDir });
-    const env = opts.nested === false ? {} : { [NESTED_ENV]: "1" };
+    // Without the marks of the session agentcrew runs in, so the hooks and reviews inside know which harness they are in.
+    const env = { CLAUDECODE: undefined, CODEX_THREAD_ID: undefined, CODEX_SESSION_ID: undefined, ...(opts.nested === false ? {} : { [NESTED_ENV]: "1" }) };
     const r = await runCli(exe, inv.args, { cwd: req.cwd, input: req.prompt, timeoutMs, env });
     if (r.spawnError) return fail(`cannot start ${exe}: ${r.spawnError}`);
     const answer = inv.finalText(r.stdout);
@@ -87,7 +86,24 @@ export async function runAgent(
   }
 }
 
-/** Like runAgent, for a JSON answer validated by `validate`. */
+/** Why a harness CLI cannot run on this machine (not installed), or undefined. */
+export function missingCli(cfg: Config, harness: HarnessId): string | undefined {
+  const adapter = getAdapter(harness);
+  const bin = resolveBinary(adapter, cfg);
+  if (findExecutable(bin.command)) return undefined;
+  return `${adapter.displayName} CLI not found ('${bin.command}' from ${bin.source}). Install it, or set binaries.${harness} in crew.config.yaml or ${adapter.cli.envVar}.`;
+}
+
+export function addUsage(total: Usage, u: Usage | undefined): void {
+  if (!u) return;
+  total.tokens_in += u.tokens_in;
+  total.tokens_cached += u.tokens_cached;
+  total.tokens_out += u.tokens_out;
+  if (u.unpriced) total.unpriced = (total.unpriced ?? 0) + u.unpriced;
+  if (u.cost_usd !== undefined) total.cost_usd = Math.round(((total.cost_usd ?? 0) + u.cost_usd) * 10_000) / 10_000;
+}
+
+/** Like runAgent, for a JSON answer validated by `validate`. A malformed answer gets one more try. */
 export async function runHeadless<T>(
   cfg: Config,
   harness: HarnessId,
@@ -95,6 +111,22 @@ export async function runHeadless<T>(
   validate: (v: unknown) => T,
   timeoutMs: number,
 ): Promise<HeadlessOutcome<T>> {
+  const first = await runJson(cfg, harness, req, validate, timeoutMs);
+  if (first.ok || !first.malformed) return first;
+  const again = await runJson(cfg, harness, req, validate, timeoutMs);
+  const usage: Usage = { tokens_in: 0, tokens_cached: 0, tokens_out: 0 };
+  addUsage(usage, first.usage);
+  addUsage(usage, again.usage);
+  return { ...again, durationMs: first.durationMs + again.durationMs, ...(first.usage || again.usage ? { usage } : {}) };
+}
+
+async function runJson<T>(
+  cfg: Config,
+  harness: HarnessId,
+  req: Omit<HeadlessRequest, "tmpDir">,
+  validate: (v: unknown) => T,
+  timeoutMs: number,
+): Promise<HeadlessOutcome<T> & { malformed?: boolean }> {
   const r = await runAgent(cfg, harness, req, timeoutMs);
   if (!r.ok) return r;
   const name = getAdapter(harness).displayName;
@@ -102,12 +134,12 @@ export async function runHeadless<T>(
   try {
     value = extractJson(r.value);
   } catch (e) {
-    return { ...r, ok: false, error: `${name} did not answer with JSON (${(e as Error).message}):\n${r.value.slice(0, 1000)}` };
+    return { ...r, ok: false, malformed: true, error: `${name} did not answer with JSON (${(e as Error).message}):\n${r.value.slice(0, 1000)}` };
   }
   try {
     return { ...r, value: validate(value) };
   } catch (e) {
-    return { ...r, ok: false, error: `${name} answered with unexpected JSON: ${(e as Error).message}` };
+    return { ...r, ok: false, malformed: true, error: `${name} answered with unexpected JSON: ${(e as Error).message}` };
   }
 }
 

@@ -109,10 +109,34 @@ describe("init + sync", () => {
     const root = makeProject();
     writeFileSync(join(root, "crew.config.yaml"), "version: 1\nharnesses: [codex]\nlead_harness: codex\n");
     const paths = planAll(root, loadConfig(root)).map((f) => f.path);
-    expect(paths.some((p) => p.startsWith(".claude/"))).toBe(false);
+    expect(paths.filter((p) => p.startsWith(".claude/"))).toEqual([".claude/settings.json"]); // to take our hooks out
     expect(paths).toContain(".codex/hooks.json");
     // previously generated Claude files are now stale and get removed
     expect(computeChanges(root, planAll(root, loadConfig(root))).filter((c) => c.kind === "delete").length).toBeGreaterThan(4);
+  });
+
+  it("takes its hooks out of a disabled harness, and keeps yours", () => {
+    const root = makeProject();
+    const doc = JSON.parse(read(root, ".codex/hooks.json"));
+    doc.hooks.Stop.push({ hooks: [{ type: "command", command: "./mine.sh" }] });
+    writeFileSync(join(root, ".codex/hooks.json"), JSON.stringify(doc));
+    writeFileSync(join(root, "crew.config.yaml"), "version: 1\nharnesses: [claude-code]\n");
+    sync(root);
+    expect(JSON.parse(read(root, ".codex/hooks.json")).hooks).toEqual({ Stop: [{ hooks: [{ type: "command", command: "./mine.sh" }] }] });
+    expect(sync(root)).toEqual([]);
+  });
+
+  it("writes the same proof text whatever OS runs sync", () => {
+    const root = makeProject();
+    writeFileSync(join(root, "crew.config.yaml"), 'version: 1\nproof:\n  - { run: "./gradlew test", windows: "gradlew.bat test" }\n');
+    sync(root);
+    expect(read(root, "AGENTS.md")).toContain("- `./gradlew test` (Windows: `gradlew.bat test`)");
+  });
+
+  it("runs the critic that only relays a review at low effort", () => {
+    const root = makeProject();
+    expect(splitFrontmatter(read(root, ".claude/agents/critic.md")).data.effort).toBe("low");
+    expect(parseToml(read(root, ".codex/agents/critic.toml")).model_reasoning_effort).toBe("low");
   });
 });
 
@@ -135,6 +159,31 @@ describe("hooks end to end", () => {
     expect(await deny("codex", { tool_name: "apply_patch", tool_input: { command: "*** Begin Patch\n*** Add File: config/.env.prod\n+A=1\n*** End Patch" } })).toBe("deny");
     expect(await deny("codex", { tool_name: "Bash", tool_input: { command: "git  push --force" } })).toBe("deny");
     expect(await deny("codex", { tool_name: "Bash", tool_input: { command: "git status" } })).toBeUndefined();
+  });
+
+  it("sees a protected file named from a subfolder, and in another case where the file system ignores it", async () => {
+    const root = makeProject();
+    mkdirSync(join(root, "evals/golden"), { recursive: true });
+    const patch = (file: string) => ({ tool_name: "apply_patch", tool_input: { command: `*** Begin Patch\n*** Update File: ${file}\n*** End Patch` } });
+    const denied = async (cwd: string, file: string) => (await hook(root, "pre-tool", "codex", { cwd, ...patch(file) })).stdout.includes("protected");
+    expect(await denied(join(root, "evals/golden"), "task.md")).toBe(true);
+    expect(await denied(root, "src/a.js")).toBe(false);
+    expect(await denied(root, "Evals/golden/task.md")).toBe(process.platform !== "linux");
+  });
+
+  it("keeps the failures of a subagent's worktree, without credentials", async () => {
+    const root = makeProject();
+    const wt = join(root, ".claude/worktrees/agent-1");
+    mkdirSync(join(wt, "team"), { recursive: true });
+    writeFileSync(join(wt, "crew.config.yaml"), "version: 1\n");
+    const secret = `ghp_${"a1".repeat(18)}`;
+    const command = `curl -H "Authorization: Bearer ${"x9".repeat(12)}" https://me:hunter22@example.com`;
+    await hook(root, "post-tool", "claude-code", { cwd: wt, hook_event_name: "PostToolUseFailure", tool_name: "Bash", tool_input: { command }, error: `Exit code 1\nGITHUB_TOKEN=${secret}\nUnexpected token` });
+    const log = read(root, "team/failures.jsonl");
+    expect(log).toContain("https://me:[secret]@example.com");
+    expect(log).toContain("Unexpected token");
+    for (const s of [secret, "x9x9", "hunter22"]) expect(log).not.toContain(s);
+    expect(existsSync(join(wt, "team/failures.jsonl"))).toBe(false);
   });
 
   it("logs failed commands to the failure ledger", async () => {

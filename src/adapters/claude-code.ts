@@ -19,7 +19,9 @@ function agentFile(role: RoleIR, cfg: Config): string {
   const fm: Record<string, unknown> = { name: role.name, description: role.description };
   const model = role.model["claude-code"];
   if (model) fm.model = model;
-  if (role.effort) fm.effort = role.effort;
+  const delegated = delegatedPrompt(role, cfg, "claude-code");
+  if (delegated) fm.effort = "low"; // it only runs a command and reports its output
+  else if (role.effort) fm.effort = role.effort;
   const tools = TOOLS_BY_ACCESS[role.config.access];
   if (tools) fm.tools = tools.join(", ");
   if (role.config.isolation === "worktree") fm.isolation = "worktree";
@@ -30,7 +32,7 @@ function agentFile(role: RoleIR, cfg: Config): string {
     "---",
     `<!-- ${GENERATED_NOTE} -->`,
     "",
-    delegatedPrompt(role, cfg, "claude-code") ?? role.prompt,
+    delegated ?? role.prompt,
     ...(rules.length ? ["", "## Constraints", ...rules.map((r) => `- ${r}`)] : []),
     "",
   ].join("\n");
@@ -68,6 +70,7 @@ export const claudeCode: HarnessAdapter = {
   id: "claude-code",
   displayName: "Claude Code",
   cli: { command: "claude", versionArgs: ["--version"], envVar: "AGENTCREW_CLAUDE_BIN" },
+  hooksFile: ".claude/settings.json",
 
   plan(ir, cfg, read) {
     const files: PlannedFile[] = [];

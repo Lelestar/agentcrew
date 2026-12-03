@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.8.0
+
+Safety:
+
+- `team/failures.jsonl` is committed with your project: tokens, passwords and keys are now masked in it (best effort). Check what older entries contain.
+- Protected paths are also matched in another case on Windows and macOS (`Evals/`), and for Codex patches that name files from a subfolder. A `run` that changed protected files through a shell command is handed to you.
+
+Fewer surprises:
+
+- Failures and reviews of subagents in their own worktree are kept in the project's team memory. They were lost with the worktree.
+- A proof that leaves a program running in the background no longer blocks until its time limit.
+- `run` checks that the critic's CLI is installed before any worker starts, and gives the fixer the output of a red proof. An agent that answers with malformed JSON gets a second try.
+- `sync` takes agentcrew's hooks out of a harness you disabled, and writes the same `AGENTS.md` on every OS.
+- The critic subagent that only relays `agentcrew review` runs at low effort.
+- `review`, `close` and the hooks work in a project that is a subfolder of its git repository. `run`, `eval`, `propose` and `tune` need it at the root and now say so.
+
+Run `agentcrew sync` after updating.
+
 ## 0.7.0
 
 Closer to the method:

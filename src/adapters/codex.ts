@@ -17,7 +17,8 @@ function tomlString(s: string): string {
 }
 
 function agentToml(role: RoleIR, cfg: Config): string {
-  const instructions: string[] = [delegatedPrompt(role, cfg, "codex") ?? role.prompt];
+  const delegated = delegatedPrompt(role, cfg, "codex");
+  const instructions: string[] = [delegated ?? role.prompt];
   const rules = accessRules(role, cfg);
   if (role.config.isolation === "worktree") rules.push("Only touch the files your brief assigns to you; other workers may be editing the rest.");
   if (rules.length) instructions.push("", "## Constraints", ...rules.map((r) => `- ${r}`));
@@ -28,7 +29,8 @@ function agentToml(role: RoleIR, cfg: Config): string {
   ];
   const model = role.model.codex;
   if (model) lines.push(`model = ${tomlString(model)}`);
-  if (role.effort) lines.push(`model_reasoning_effort = ${tomlString(EFFORT[role.effort])}`);
+  const effort = delegated ? "low" : role.effort; // a delegated role only runs a command and reports its output
+  if (effort) lines.push(`model_reasoning_effort = ${tomlString(EFFORT[effort])}`);
   lines.push(`developer_instructions = ${tomlString(instructions.join("\n").trim())}`);
   return `${lines.join("\n")}\n`;
 }
@@ -129,6 +131,7 @@ export const codex: HarnessAdapter = {
   id: "codex",
   displayName: "Codex",
   cli: { command: "codex", versionArgs: ["--version"], envVar: "AGENTCREW_CODEX_BIN" },
+  hooksFile: ".codex/hooks.json",
 
   plan(ir, cfg, read) {
     const files: PlannedFile[] = [];

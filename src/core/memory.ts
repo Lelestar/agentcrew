@@ -1,5 +1,6 @@
 import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { findConfigFile } from "./config.js";
 import { readText } from "./fsutil.js";
 
 /**
@@ -74,10 +75,33 @@ export interface FailureEntry {
   output_tail: string;
 }
 
+/**
+ * Where the team memory lives. A Claude Code subagent in its own worktree (<project>/.claude/worktrees/<name>) writes
+ * to the project's: its worktree is thrown away, and the memory with it.
+ */
+export function memoryRoot(root: string): string {
+  const main = /^(.+?)[\\/]\.claude[\\/]worktrees[\\/]/.exec(root)?.[1];
+  return main && findConfigFile(main) ? main : root;
+}
+
+const SECRETS: [RegExp, string][] = [
+  [/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g, "[secret]"],
+  [/\b(?:gh[oprsu]_|github_pat_|glpat-|xox[abeoprs]-|sk-|npm_|hf_|AIza)[\w-]{16,}/g, "[secret]"],
+  [/\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g, "[secret]"],
+  [/\beyJ[\w-]{8,}\.[\w-]{8,}(?:\.[\w-]+)?/g, "[secret]"],
+  [/(:\/\/[^\s:/@]*:)[^\s@/]+(?=@)/g, "$1[secret]"],
+  [/(\b(?:Bearer|Basic)\s+)[\w.~+/=-]{12,}/gi, "$1[secret]"],
+  [/((?:password|passwd|secret|token|api[_-]?key|access[_-]?key)["']?\s*[=:]\s*["']?)[^\s"',;]{6,}/gi, "$1[secret]"],
+  [/(--(?:password|token|secret|api-key)\s+)[^\s-]\S+/gi, "$1[secret]"],
+];
+
+/** Takes credentials out of text that goes into the committed team memory. Best effort. */
+export function redact(text: string): string {
+  return SECRETS.reduce((t, [re, to]) => t.replace(re, to), text);
+}
+
 export function appendFailure(root: string, memoryDir: string, entry: FailureEntry): void {
-  const p = failuresPath(root, memoryDir);
-  mkdirSync(dirname(p), { recursive: true });
-  appendFileSync(p, `${JSON.stringify(entry)}\n`, "utf8");
+  appendJsonl(failuresPath(memoryRoot(root), memoryDir), { ...entry, command: redact(entry.command), output_tail: redact(entry.output_tail) });
 }
 
 export const reviewsPath = (root: string, memoryDir: string) => join(root, memoryDir, "reviews.jsonl");
@@ -105,7 +129,7 @@ function appendJsonl(path: string, entry: unknown): void {
 }
 
 export function appendReview(root: string, memoryDir: string, entry: ReviewEntry): void {
-  appendJsonl(reviewsPath(root, memoryDir), entry);
+  appendJsonl(reviewsPath(memoryRoot(root), memoryDir), entry);
 }
 
 /** Reads a JSON-lines file, skipping blank and malformed lines. */

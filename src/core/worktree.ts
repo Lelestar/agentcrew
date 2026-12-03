@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { applyChanges, computeChanges, planAll } from "../generate/sync.js";
 import { type Config, findConfigFile, loadConfig } from "./config.js";
-import { git } from "./git.js";
+import { git, repoPrefix } from "./git.js";
 import { CREW_DIR } from "./roles.js";
 import { STATE_DIR } from "./state.js";
 
@@ -83,6 +83,8 @@ export function createTeamWorktree(
   const rev = git(root, ["rev-parse", "--verify", "--quiet", `${base}^{commit}`]);
   if (!rev.ok) throw new Error(`git: unknown revision '${base}'`);
   const baseCommit = rev.out.trim();
+  const prefix = repoPrefix(root);
+  if (prefix) throw new Error(`the project is in '${prefix}' of its git repository: 'run', 'eval', 'propose' and 'tune' need crew.config.yaml at the root of the repository.`);
   const parent = mkdtempSync(join(tmpdir(), `agentcrew-${opts.purpose}-`));
   const dir = join(parent, basename(root) || "repo");
   const standalone = opts.purpose !== "run";

@@ -22,6 +22,30 @@ function killTree(pid: number): void {
 }
 
 /**
+ * Calls `done` once when the child is finished. "close" waits for every program that holds the output open, so one
+ * left in the background (a dev server) would block until it ends: those are stopped shortly after the child exits.
+ */
+function onFinished(child: ChildProcess, done: (code: number | null) => void): void {
+  let finished = false;
+  const finish = (code: number | null) => {
+    if (finished) return;
+    finished = true;
+    clearTimeout(grace);
+    done(code);
+  };
+  let grace: NodeJS.Timeout | undefined;
+  child.on("close", finish);
+  child.on("exit", (code) => {
+    grace = setTimeout(() => {
+      if (child.pid) killTree(child.pid);
+      child.stdout?.destroy();
+      child.stderr?.destroy();
+      finish(code);
+    }, 2000);
+  });
+}
+
+/**
  * Runs a shell command (string form, so it works with npm scripts, pipes, .cmd shims on Windows…)
  * and returns combined stdout+stderr.
  */
@@ -50,7 +74,7 @@ export function execShell(command: string, opts: { cwd: string; timeoutMs: numbe
       clearTimeout(timer);
       resolve({ code: null, output: output + String(err), timedOut });
     });
-    child.on("close", (code) => {
+    onFinished(child, (code) => {
       clearTimeout(timer);
       resolve({ code, output, timedOut });
     });
@@ -166,7 +190,7 @@ export function runCli(
         clearTimeout(timer);
         resolve({ code: null, stdout, stderr, timedOut, spawnError: err.message, blocked: blockedOnWindows(err) });
       });
-      child.on("close", (code) => {
+      onFinished(child, (code) => {
         clearTimeout(timer);
         resolve({ code, stdout, stderr, timedOut });
       });

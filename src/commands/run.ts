@@ -4,8 +4,8 @@ import { z } from "zod";
 import type { Usage } from "../adapters/types.js";
 import { type Config, ConfigError, findConfigFile, HARNESS_IDS, type HarnessId, resolveRoleHarness, roleMode } from "../core/config.js";
 import { git, gitPaths, requireGitRepo, statusEntries, untrackedFiles } from "../core/git.js";
-import { expandBraces, matchesGlob } from "../core/glob.js";
-import { type HeadlessOutcome, headlessEdit, roleModel, runAgent, runHeadless, selfCommand } from "../core/headless.js";
+import { expandBraces, matchesGlob, protectedBy } from "../core/glob.js";
+import { addUsage, type HeadlessOutcome, headlessEdit, missingCli, roleModel, runAgent, runHeadless, selfCommand } from "../core/headless.js";
 import { readLessons, recentLessons } from "../core/memory.js";
 import { formatProofFailure, runProofs } from "../core/proof.js";
 import { CREW_DIR, loadTeam } from "../core/roles.js";
@@ -162,15 +162,6 @@ export interface GraphContext {
 const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n)}…` : s);
 const firstLine = (s: string) => s.trim().split(/\r?\n/)[0]!.replace(/^#+\s*/, "").trim();
 
-export function addUsage(total: Usage, u: Usage | undefined): void {
-  if (!u) return;
-  total.tokens_in += u.tokens_in;
-  total.tokens_cached += u.tokens_cached;
-  total.tokens_out += u.tokens_out;
-  if (u.unpriced) total.unpriced = (total.unpriced ?? 0) + u.unpriced;
-  if (u.cost_usd !== undefined) total.cost_usd = Math.round(((total.cost_usd ?? 0) + u.cost_usd) * 10_000) / 10_000;
-}
-
 const isGlob = (p: string) => /[*?]/.test(p);
 const ownedPatterns = (owns: readonly string[]) => owns.flatMap((raw) => expandBraces(raw.replace(/\\/g, "/").replace(/^\.\//, "")));
 
@@ -314,7 +305,7 @@ export function integratePrompt(rolePrompt: string, task: string, ctx: { maxFile
   return out.join("\n");
 }
 
-export function fixPrompt(rolePrompt: string, ctx: { brief?: Brief; issues: readonly ReviewIssue[]; review: RunReview; task: string; maxFiles?: number }): string {
+export function fixPrompt(rolePrompt: string, ctx: { brief?: Brief; issues: readonly ReviewIssue[]; review: RunReview; proofOutput?: string; task: string; maxFiles?: number }): string {
   const out = [
     rolePrompt.trim(),
     "",
@@ -329,6 +320,7 @@ export function fixPrompt(rolePrompt: string, ctx: { brief?: Brief; issues: read
     "## Fixes",
   ];
   ctx.issues.forEach((i, n) => out.push(`${n + 1}. ${i.file}${i.line ? `:${i.line}` : ""}: ${i.problem}`, `   expected: ${i.fix}`));
+  if (ctx.proofOutput) out.push("", "## Output of the proof commands", "```", ctx.proofOutput, "```");
   if (ctx.review.lesson) out.push("", `LESSON from the critic: ${ctx.review.lesson}`);
   if (ctx.brief) out.push("", ...briefBlock(ctx.brief));
   out.push("", "## The whole request, for context", ctx.task);
@@ -479,6 +471,10 @@ class Graph {
       this.report.status = "planned";
       return;
     }
+
+    // The critic comes last: better to know now that it cannot run.
+    const missing = missingCli(this.cfg, resolveRoleHarness(this.cfg.roles[this.cfg.review.role]!, this.cfg, this.harnessOf(roleName(this.cfg, "worker"))));
+    if (missing) return this.fail(`The critic cannot run, so no work was started: ${missing}`);
 
     // 4. Workers, in parallel, each in its own worktree (a small fix works in place).
     const results = await this.runWorkers(briefs, kind === "fix");
@@ -648,7 +644,7 @@ class Graph {
         const brief = briefs.find((b) => b.id === owner);
         const role = brief ? worker : lead;
         const maxFiles = brief ? undefined : lead ? cfg.roles[lead]?.max_files : undefined;
-        const out = await this.work(role, brief ? `fix ${round} ${brief.id}` : `fix ${round} lead`, this.dir, fixPrompt(this.prompt(role), { brief, issues, review: rr, task: this.ctx.task, maxFiles }));
+        const out = await this.work(role, brief ? `fix ${round} ${brief.id}` : `fix ${round} lead`, this.dir, fixPrompt(this.prompt(role), { brief, issues, review: rr, ...(r.source === "proof" ? { proofOutput: formatProofFailure(r.proofs) } : {}), task: this.ctx.task, maxFiles }));
         if (out.ok) this.unfinished.delete(owner);
       }
       commitAll(this.dir, cfg, `fix round ${round}`);
@@ -742,6 +738,12 @@ function commitToBranch(ctx: GraphContext, id: string): void {
   if (!files.length) {
     if (report.status === "accepted") report.status = "no-changes";
     return;
+  }
+  // The hook guards edits, but a shell command can get around it.
+  const guarded = files.filter((f) => protectedBy(f, cfg.guardrails.protected_paths));
+  if (guarded.length) {
+    if (report.status === "accepted") report.status = "needs-human";
+    report.error = [report.error, `The team changed protected files: ${guarded.join(", ")}. Check them before you merge.`].filter(Boolean).join("\n");
   }
   // Git writes the patch itself: files that are not UTF-8 would not survive a trip through a JS string.
   const patchFile = join(dirname(dir), "result.patch");

@@ -50,13 +50,19 @@ export interface StatusEntry {
   paths: string[];
 }
 
+/** Where `cwd` is inside its git repository: "" at the root, else "packages/app/". */
+export const repoPrefix = (cwd: string): string => git(cwd, ["rev-parse", "--show-prefix"]).out.trim();
+
 export function statusEntries(cwd: string): StatusEntry[] {
-  const tokens = gitPaths(cwd, ["status", "--porcelain", "-z", "--untracked-files=all"]);
+  const tokens = gitPaths(cwd, ["status", "--porcelain", "-z", "--untracked-files=all", "--", "."]);
+  // git status names files from the root of the repository, the project may be a subfolder of it.
+  const prefix = tokens.length ? repoPrefix(cwd) : "";
+  const local = (p: string) => (prefix && p.startsWith(prefix) ? p.slice(prefix.length) : p);
   const out: StatusEntry[] = [];
   for (let i = 0; i < tokens.length; i++) {
     const code = tokens[i]!.slice(0, 2);
-    const paths = [tokens[i]!.slice(3)];
-    if (/[RC]/.test(code) && i + 1 < tokens.length) paths.push(tokens[++i]!);
+    const paths = [local(tokens[i]!.slice(3))];
+    if (/[RC]/.test(code) && i + 1 < tokens.length) paths.push(local(tokens[++i]!));
     out.push({ code, paths });
   }
   return out;
@@ -134,8 +140,8 @@ export function diffForReview(cwd: string, opts: { base?: string; ignore?: reado
   const label = base === EMPTY_TREE ? "(empty tree)" : base;
   if (opts.base) base = git(cwd, ["merge-base", base, "HEAD"]).out.trim() || base;
   const excludes = (opts.ignore ?? []).map((p) => `:(exclude)${p}`);
-  const tracked = git(cwd, ["diff", base, "--no-color", "--no-ext-diff", "--", ".", ...excludes]).out;
-  const trackedFiles = gitPaths(cwd, ["diff", base, "--name-only", "-z", "--", ".", ...excludes]);
+  const tracked = git(cwd, ["diff", base, "--relative", "--no-color", "--no-ext-diff", "--", ".", ...excludes]).out;
+  const trackedFiles = gitPaths(cwd, ["diff", base, "--relative", "--name-only", "-z", "--", ".", ...excludes]);
   const untracked = untrackedFiles(cwd, excludes);
 
   const parts = [tracked.trimEnd()];

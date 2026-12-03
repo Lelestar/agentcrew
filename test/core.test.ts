@@ -1,3 +1,5 @@
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { ConfigError, parseConfig, resolveRoleHarness } from "../src/core/config.js";
 import { matchesGlob } from "../src/core/glob.js";
@@ -111,6 +113,17 @@ describe("proof", () => {
       [false, null, true],
     ]);
     expect(r[1]!.tail).toContain("boom");
+  });
+
+  it("does not wait for a program the command left in the background", async () => {
+    const cwd = tempDir();
+    const child = "require('child_process').spawn(process.execPath,['-e','setTimeout(()=>{},9000)'],{stdio:'inherit'}).unref();process.exit(0)";
+    writeFileSync(join(cwd, "bg.js"), child);
+    const started = Date.now();
+    const [r] = await runProofs(["node bg.js"], { cwd, budgetMs: 20_000, tailLines: 5 });
+    expect(r).toMatchObject({ ok: true, timedOut: false });
+    expect(Date.now() - started).toBeLessThan(7000);
+    await new Promise((z) => setTimeout(z, process.platform === "win32" ? 8000 : 0)); // Windows cannot delete its folder before
   });
 
   it("kills commands that exceed the budget", async () => {

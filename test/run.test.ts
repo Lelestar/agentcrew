@@ -225,6 +225,34 @@ describe("agentcrew run", { timeout: 120_000 }, () => {
     expect(r.close?.status).toBe("nothing");
   });
 
+  it("starts no work when the critic cannot run", async () => {
+    const root = makeProject();
+    const cli = fakeClis();
+    vi.stubEnv("AGENTCREW_CODEX_BIN", "no-such-codex");
+    script([route("fix")]);
+    const r = await run(root, loadConfig(root), "Fix it", HOOKS);
+    expect(r).toMatchObject({ status: "error", error: expect.stringContaining("Codex CLI not found") });
+    expect(cli.calls()).toEqual(["claude"]); // the router
+  });
+
+  it("gives the fixer the output of a red proof, and hands over a run that changed protected files", async () => {
+    const root = makeProject();
+    const cli = fakeClis();
+    script([
+      route("fix"),
+      { match: FIX, edit: true, write: { "fail.flag.txt": "", ".env": "X=1\n" }, answer: "fixed" },
+      { match: "## Brief fix:", edit: true, write: { "fail.flag": "", "a.js": "1\n" }, answer: "done" },
+      accept,
+      scribe,
+    ]);
+    const r = await run(root, loadConfig(root), "Fix it", HOOKS);
+    const fix = cli.history().find((c) => c.rule === FIX)!.prompt;
+    expect(fix).toContain("## Output of the proof commands");
+    expect(fix).toContain("exit code 1");
+    expect(r.status).toBe("needs-human");
+    expect(r.error).toContain("protected files: .env");
+  });
+
   it("answers a question without changing anything", async () => {
     const root = makeProject();
     const cli = fakeClis();

@@ -1,7 +1,8 @@
+import { resolve } from "node:path";
 import type { Config } from "../core/config.js";
 import { toPosixRelative } from "../core/fsutil.js";
 import { isGitRepo, workingTreeFingerprint, workingTreeStatus } from "../core/git.js";
-import { matchesAny } from "../core/glob.js";
+import { protectedBy } from "../core/glob.js";
 import { appendFailure, readLessons, recentLessons } from "../core/memory.js";
 import { tailLines } from "../core/proc.js";
 import { formatProofFailure, runProofs } from "../core/proof.js";
@@ -59,8 +60,8 @@ export function onPreTool(ctx: HookContext, ev: Extract<HookEvent, { kind: "pre-
   const g = ctx.config.guardrails;
   if (ev.action.type === "edit") {
     for (const p of ev.action.paths) {
-      const rel = toPosixRelative(ctx.root, p);
-      const hit = matchesAny(rel, g.protected_paths);
+      const rel = toPosixRelative(ctx.root, resolve(ev.cwd, p)); // a Codex patch names files from the folder it runs in
+      const hit = protectedBy(rel, g.protected_paths);
       if (hit) return { deny: `agentcrew guardrail: '${rel}' is protected (matches '${hit}' in crew.config guardrails.protected_paths). Do not edit it; ask the human if it really must change.` };
     }
   } else if (ev.action.type === "command") {

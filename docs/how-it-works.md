@@ -33,7 +33,7 @@ Commit the generated files. Do not commit `.crew/.state/` and `.claude/worktrees
 |---|---|---|
 | Inject lessons | session start | Adds the most recent lessons from `team/lessons.md` to the agent's context. |
 | Guardrails | before a tool runs | Refuses edits to protected paths (`evals/**`, `.env*`…) and blocked commands (`git push`…). |
-| Failure ledger | after a failed command | Appends the command and the tail of its output to `team/failures.jsonl`. |
+| Failure ledger | after a failed command | Appends the command and the tail of its output to `team/failures.jsonl`, with credentials masked (best effort). |
 | No "done" while red | stop | Re-runs the proof commands when the agent says it is finished. If one fails, the agent gets the output back, up to N times, then you take over. |
 
 Hooks are Node only, so they behave the same on every OS. An internal error never blocks a session: both harnesses treat it as non-blocking.

@@ -27,6 +27,8 @@ export interface HarnessAdapter {
    * env var `envVar` (one machine), then crew.config `binaries.<id>` (whole team). See resolveBinary().
    */
   cli: { command: string; versionArgs: string[]; envVar: string };
+  /** The project file that holds its hooks. */
+  hooksFile: string;
   /** How to run one prompt headless (agentcrew review / close) and read the final answer. */
   headless(req: HeadlessRequest): HeadlessInvocation;
   /** Extra setup notes shown by doctor. */

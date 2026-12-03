@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parse as parseToml } from "smol-toml";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -9,6 +9,7 @@ import { loadConfig, parseConfig } from "../src/core/config.js";
 import { extractJson } from "../src/core/headless.js";
 import { readLastReject } from "../src/core/state.js";
 import { editLessons, parseLessons, readJsonl, type ReviewEntry } from "../src/core/memory.js";
+import { createTeamWorktree } from "../src/core/worktree.js";
 import { runHook } from "../src/hooks/run.js";
 import { diffForReview, statusEntries } from "../src/core/git.js";
 import { answer, cleanHarnessEnv, fakeClis, git, makeProject, sync, tempDir } from "./helpers.js";
@@ -187,6 +188,32 @@ describe("agentcrew review", { timeout: 60_000 }, () => {
     expect(r).toMatchObject({ verdict: "ACCEPT", reviewer: "claude-code", model: "opus" });
     expect(cli.call("claude").args).toEqual(expect.arrayContaining(["-p", "--output-format", "json", "--tools", "Read,Grep,Glob", "--model", "opus", "--effort", "high"]));
     expect(readJsonl<ReviewEntry>(join(root, "team/reviews.jsonl"))[0]).toMatchObject({ requested_from: "codex", verdict: "ACCEPT" });
+  });
+
+  it("asks again once when the answer is malformed", async () => {
+    const root = makeProject();
+    const cli = fakeClis();
+    writeFileSync(join(root, "a.js"), "1\n");
+    vi.stubEnv("FAKE_ANSWER", "I think it is fine.");
+    const r = await review(root, loadConfig(root), { env: NO_HARNESS_ENV });
+    expect(r).toMatchObject({ verdict: "ERROR", usage: { tokens_out: 200 } }); // both tries are counted
+    expect(cli.calls()).toEqual(["codex", "codex"]);
+  });
+
+  it("reviews a project in a subfolder of its repository", () => {
+    const repo = tempDir();
+    const root = join(repo, "packages/app");
+    mkdirSync(root, { recursive: true });
+    writeFileSync(join(root, "a.js"), "1\n");
+    git(repo, "init", "-q");
+    git(repo, "add", "-A");
+    git(repo, "commit", "-qm", "init");
+    writeFileSync(join(root, "a.js"), "2\n");
+    writeFileSync(join(repo, "elsewhere.js"), "1\n");
+    expect(statusEntries(root)).toEqual([{ code: " M", paths: ["a.js"] }]);
+    expect(diffForReview(root, { maxBytes: 100_000 }).files).toEqual(["a.js"]);
+    writeFileSync(join(root, "crew.config.yaml"), "version: 1\n");
+    expect(() => createTeamWorktree(root, loadConfig(root), { hooksCommand: "x", purpose: "run" })).toThrow("root of the repository");
   });
 
   it("reports an error, never a verdict, when the reviewer CLI fails or is missing", async () => {

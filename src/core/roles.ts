@@ -2,7 +2,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 import { parse as parseYaml } from "yaml";
 import { type Config, type Effort, type HarnessId, type RoleConfig, type RoleMode, roleMode } from "./config.js";
-import { resolveProofCommand } from "./proof.js";
+import { describeProof } from "./proof.js";
 
 export const CREW_DIR = ".crew";
 
@@ -39,7 +39,7 @@ export function splitFrontmatter(text: string): { data: Record<string, unknown>;
 /** Replaces {{placeholders}} in role prompts with values from the config. */
 export function renderTemplate(text: string, cfg: Config): string {
   const vars: Record<string, string> = {
-    proof: cfg.proof.length ? cfg.proof.map((c) => `\`${resolveProofCommand(c)}\``).join(", ") : "(no proof commands configured — see crew.config.yaml)",
+    proof: cfg.proof.length ? cfg.proof.map(describeProof).join(", ") : "(no proof commands configured — see crew.config.yaml)",
     fix_rounds: String(cfg.loops.fix_rounds),
     memory_dir: cfg.memory.dir,
     max_new_lessons: String(cfg.memory.max_new_per_run),

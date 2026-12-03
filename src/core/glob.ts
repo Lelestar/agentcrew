@@ -5,7 +5,7 @@
  *  - a pattern without '/' also matches the basename at any depth (".env*" matches "app/.env.local")
  * Paths are forward-slash, relative to the project root.
  */
-export function globToRegExp(pattern: string): RegExp {
+export function globToRegExp(pattern: string, flags = ""): RegExp {
   let re = "";
   for (let i = 0; i < pattern.length; i++) {
     const c = pattern[i]!;
@@ -27,7 +27,7 @@ export function globToRegExp(pattern: string): RegExp {
       re += c.replace(/[.+^${}()|[\]\\]/g, "\\$&");
     }
   }
-  return new RegExp(`^${re}$`);
+  return new RegExp(`^${re}$`, flags);
 }
 
 /** "src/*.{ts,tsx}" → ["src/*.ts", "src/*.tsx"]. Braces without a comma stay literal. */
@@ -40,18 +40,24 @@ export function expandBraces(pattern: string): string[] {
   return [...new Set(m[1]!.split(",").flatMap((alt) => expandBraces(`${before}${alt}${after}`)))];
 }
 
-export function matchesGlob(path: string, pattern: string): boolean {
+/** `flags` "i" ignores case, like the file systems of Windows and macOS. */
+export function matchesGlob(path: string, pattern: string, flags = ""): boolean {
   const alternatives = expandBraces(pattern);
-  if (alternatives.length > 1) return alternatives.some((a) => matchesGlob(path, a));
+  if (alternatives.length > 1) return alternatives.some((a) => matchesGlob(path, a, flags));
   const p = path.replace(/^\.\//, "");
-  if (globToRegExp(pattern).test(p)) return true;
+  if (globToRegExp(pattern, flags).test(p)) return true;
   if (!pattern.includes("/")) {
     const base = p.split("/").pop() ?? p;
-    return globToRegExp(pattern).test(base);
+    return globToRegExp(pattern, flags).test(base);
   }
   return false;
 }
 
-export function matchesAny(path: string, patterns: readonly string[]): string | undefined {
-  return patterns.find((g) => matchesGlob(path, g));
+export function matchesAny(path: string, patterns: readonly string[], flags = ""): string | undefined {
+  return patterns.find((g) => matchesGlob(path, g, flags));
+}
+
+/** The protected path a file matches, whatever its case where the file system ignores it. */
+export function protectedBy(path: string, patterns: readonly string[]): string | undefined {
+  return matchesAny(path, patterns, process.platform === "linux" ? "" : "i");
 }
