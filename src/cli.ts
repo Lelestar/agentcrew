@@ -12,7 +12,8 @@ import { addLesson, formatStats, lessonStats, planRetire, retireLessons } from "
 import { formatReview, review } from "./commands/review.js";
 import { formatRun, run } from "./commands/run.js";
 import { formatHistory, revert } from "./commands/revert.js";
-import { applyKept, formatPropose, formatTune, propose, rejectProposal, scheduleHint, tune } from "./commands/tune.js";
+import { applyKept, formatPropose, formatTune, propose, proposeMine, rejectProposal, scheduleHint, tune } from "./commands/tune.js";
+import { weekly } from "./commands/weekly.js";
 import { ConfigError, loadConfig } from "./core/config.js";
 import { findProjectRoot } from "./core/fsutil.js";
 import { loadGoldenTasks } from "./core/golden.js";
@@ -43,15 +44,17 @@ Usage:
                                  The whole team on one task: router, lead's briefs, workers in parallel
                                  worktrees, cross-model critic and fix rounds, scribe. The result is a new
                                  branch for you to review and merge (exit 0 accepted, 1 over to you, 2 error)
-  agentcrew eval [task…] [--harness <harness>] [--label <name>] [--runner] [--keep] [--list]
+  agentcrew weekly               The two-minute weekly read: exam, reviews, weakest role, unused lessons, next step
+  agentcrew eval [task…] [--harness <harness>] [--label <name>] [--runner] [--parallel <n>] [--keep] [--list]
                                  Golden-task exam: each task runs in a throwaway worktree with the current
                                  team, the other provider grades the checklist, a row goes to the scoreboard
   agentcrew revert [<id>]        Undo a change to the team (lessons, kept proposals), also once committed.
                                  Without an id: the latest changes
-  agentcrew propose [--via <harness>] [--force] [--print-schedule] | --reject [<proposal>]
+  agentcrew propose [--via <harness>] [--force] [--print-schedule] | --mine "<title>" | --reject [<proposal>]
                                  Weekly tuning, step 1: one proposed change to the team, from the scoreboard,
                                  exams, reviews and runs, written to team/proposals/ and not applied.
-                                 Read it, then test it with 'tune' or turn it down with --reject
+                                 Read it, then test it with 'tune' or turn it down with --reject.
+                                 --mine: the proposal is your own uncommitted edits to the team files
   agentcrew tune [<proposal>] [--harness <harness>] [--runner] [--repeat <n>] [--no-apply] [--apply]
                                  Weekly tuning, step 2: A/B exam, current team vs the proposal. Kept only if
                                  the score clearly goes up and the cost per task grows at most
@@ -72,6 +75,13 @@ function projectRoot(cwd: string): string {
   const root = findProjectRoot(cwd);
   if (!root) throw new ConfigError(`No crew.config.yaml found in ${cwd} or its parents. Run 'agentcrew init' first.`);
   return root;
+}
+
+function positive(flag: string, value: string | undefined): number | undefined {
+  if (value === undefined) return undefined;
+  const n = Number(value);
+  if (!(Number.isInteger(n) && n > 0)) throw new ConfigError(`${flag}: a positive whole number`);
+  return n;
 }
 
 async function main(argv: string[]): Promise<number> {
@@ -99,6 +109,8 @@ async function main(argv: string[]): Promise<number> {
       plan: { type: "boolean" },
       force: { type: "boolean" },
       reject: { type: "boolean" },
+      mine: { type: "string" },
+      parallel: { type: "string" },
       "print-schedule": { type: "boolean" },
       repeat: { type: "string" },
       "no-apply": { type: "boolean" },
@@ -217,6 +229,7 @@ async function main(argv: string[]): Promise<number> {
         label: values.label,
         keep: values.keep,
         runner: values.runner,
+        parallel: positive("--parallel", values.parallel),
         onProgress: (l) => console.error(l),
       });
       console.log(values.json ? JSON.stringify(run, null, 2) : `\n${formatEval(run, cfg)}`);
@@ -241,9 +254,14 @@ async function main(argv: string[]): Promise<number> {
         console.log(`Rejected: ${rejectProposal(root, cfg, rest[0]).id}. 'agentcrew propose' may write another one.`);
         return 0;
       }
-      const r = await propose(root, cfg, { via: values.via, force: values.force });
+      const r = values.mine === undefined ? await propose(root, cfg, { via: values.via, force: values.force }) : proposeMine(root, cfg, values.mine, { force: values.force });
       console.log(values.json ? JSON.stringify(r, null, 2) : formatPropose(r));
       return { written: 0, nothing: 1, refused: 1, error: 2 }[r.status];
+    }
+    case "weekly": {
+      const root = projectRoot(cwd);
+      console.log(weekly(root, loadConfig(root)));
+      return 0;
     }
     case "revert": {
       const root = projectRoot(cwd);
@@ -260,8 +278,7 @@ async function main(argv: string[]): Promise<number> {
         console.log(`Applied ${p.id} to the working tree and synced. Review with 'git diff', then commit.`);
         return 0;
       }
-      const repeat = values.repeat === undefined ? undefined : Number(values.repeat);
-      if (repeat !== undefined && !(Number.isInteger(repeat) && repeat > 0)) throw new ConfigError("--repeat: a positive whole number");
+      const repeat = positive("--repeat", values.repeat);
       const r = await tune(root, cfg, { id: rest[0], harness: values.harness, runner: values.runner, repeat, noApply: values["no-apply"], onProgress: (l) => console.error(l) });
       console.log(values.json ? JSON.stringify(r, null, 2) : `\n${formatTune(r, cfg)}`);
       return r.ab.decision === "keep" ? 0 : 1;

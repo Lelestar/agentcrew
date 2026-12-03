@@ -4,7 +4,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { EvalRun, TaskResult } from "../src/commands/eval.js";
 import { addLesson } from "../src/commands/lessons.js";
 import { formatHistory, revert } from "../src/commands/revert.js";
-import { type AbSide, checkProposal, comparePairs, decide, listProposals, luckOf, type Proposal, propose, rejectProposal, saveProposal, scheduleHint, tune } from "../src/commands/tune.js";
+import { type AbSide, checkProposal, comparePairs, decide, listProposals, luckOf, type Proposal, propose, proposeMine, rejectProposal, saveProposal, scheduleHint, tune } from "../src/commands/tune.js";
+import { weekly } from "../src/commands/weekly.js";
 import { loadConfig } from "../src/core/config.js";
 import { priceUsage } from "../src/core/headless.js";
 import { cleanHarnessEnv, fakeClis, type FakeRule, git, makeProject, script } from "./helpers.js";
@@ -251,6 +252,79 @@ describe("agentcrew propose + tune", { timeout: 180_000 }, () => {
     const lines = scheduleHint(root, cfg).split("\n").filter((l) => !l.startsWith("#"));
     expect(lines.join("\n")).toContain("agentcrew propose");
     expect(lines.join("\n")).not.toContain("agentcrew tune");
+  });
+});
+
+describe("agentcrew propose --mine", { timeout: 180_000 }, () => {
+  it("tests the human's own edits against the committed team, and puts them back if they win", async () => {
+    const root = projectWithExam();
+    fakeClis();
+    script(exam);
+    const cfg = loadConfig(root);
+    expect(proposeMine(root, cfg, "Magic").status).toBe("nothing");
+
+    const worker = read(root, ".crew/roles/worker.md");
+    mkdirSync(join(root, ".crew/skills/magic"), { recursive: true });
+    writeFileSync(join(root, SKILL.path), SKILL.content);
+    writeFileSync(join(root, ".crew/roles/worker.md"), "You are a careful worker.\n");
+    writeFileSync(join(root, "notes.txt"), "not a team file\n");
+    addLesson(root, cfg, "Not part of it");
+    git(root, "add", ".crew/roles/worker.md");
+    const r = proposeMine(root, cfg, "Magic skill", { now: new Date("2026-12-07T06:00:00Z") });
+    expect(r).toMatchObject({ status: "written", proposal: { id: "2026-12-07-magic-skill", proposer: { harness: "human" } } });
+    expect(r.proposal!.files.map((f) => f.path).sort()).toEqual([".crew/roles/worker.md", SKILL.path]);
+
+    // The team is back to the committed one, other work is untouched.
+    expect(existsSync(join(root, SKILL.path))).toBe(false);
+    expect(read(root, ".crew/roles/worker.md")).toBe(worker);
+    expect(read(root, "notes.txt")).toBe("not a team file\n");
+    expect(read(root, "team/lessons.md")).toContain("Not part of it");
+    expect(proposeMine(root, cfg, "Another").status).toBe("refused");
+
+    const t = await tune(root, cfg, { ...HOOKS, repeat: 4 });
+    expect(t).toMatchObject({ applied: true, ab: { decision: "keep" } });
+    expect(read(root, SKILL.path)).toBe(SKILL.content);
+    expect(read(root, ".crew/roles/worker.md")).toBe("You are a careful worker.\n");
+  });
+
+  it("refuses edits to the exam and leaves them in place", () => {
+    const root = projectWithExam();
+    const file = join(root, "crew.config.yaml");
+    const edited = "version: 1\neval: { timeout_min: 5 }\n";
+    writeFileSync(file, edited);
+    const r = proposeMine(root, loadConfig(root), "Shorter exam");
+    expect(r).toMatchObject({ status: "error", message: expect.stringContaining("changes the exam") });
+    expect(read(root, "crew.config.yaml")).toBe(edited);
+    expect(listProposals(root, loadConfig(root))).toEqual([]);
+  });
+});
+
+describe("agentcrew weekly", () => {
+  it("sums up the team's own files", () => {
+    const root = projectWithExam();
+    const cfg = loadConfig(root);
+    const now = new Date("2026-12-10T10:00:00Z");
+    expect(weekly(root, cfg, now)).toContain("Exam: none yet");
+    expect(weekly(root, cfg, now)).toContain("Next: 'agentcrew eval'");
+
+    const row = (week: string, score: string) => `| ${week} | ${score} | 0.5 | 45k tok | 0 | +0 / −0 |\n`;
+    writeFileSync(join(root, "team/scoreboard.md"), `| Week | Exam score | R | C | H | L |\n|--|--|--|--|--|--|\n${row("2026-W48", "7.5/10 (10/10)")}${row("2026-W50", "8.2/10 (10/10)")}${row("2026-W50 · tune p0: proposal (drop)", "1/10 (10/10)")}`);
+    const review = (ts: string, verdict: string) => JSON.stringify({ ts, verdict, source: "model", reviewer: "codex", summary: "", issues: 0, lessons_relevant: [] });
+    writeFileSync(join(root, "team/reviews.jsonl"), `${review("2026-12-09T00:00:00Z", "REJECT")}\n${review("2026-12-08T00:00:00Z", "ACCEPT")}\n${review("2026-12-01T00:00:00Z", "ACCEPT")}\n`);
+    writeFileSync(join(root, "team/lessons.md"), "## Active\n- [2026-10-01] Old rule\n- [2026-12-05] New rule\n");
+    mkdirSync(join(root, "team/runs"), { recursive: true });
+    writeFileSync(join(root, "team/runs/r.json"), JSON.stringify({ date: "2026-12-09T00:00:00Z", steps: [{ role: "lead", ok: true }, { role: "worker", ok: true }, { role: "worker", ok: false }] }));
+    const ab = { date: "2026-11-01T00:00:00Z", baseline: { score: 5 }, proposal: { score: 8 } } as Proposal["ab"];
+    saveProposal(root, cfg, { id: "p1", date: "2026-11-01T00:00:00Z", base: "HEAD", title: "Better briefs", problem: "p", change: "c", expected: "e", files: [], proposer: { harness: "codex" }, status: "kept", ab });
+    expect(weekly(root, cfg, now).split("\n")).toEqual([
+      "Exam: 8.2/10 (10/10) in 2026-W50 (2026-W48: 7.5/10 (10/10))",
+      "Rounds to ACCEPT: 0.5 (2026-W48: 0.5). Cost per task: 45k tok (2026-W48: 45k tok)",
+      "Reviews in the last 7 days: 2, 1 rejected (the 7 days before: 1, 0 rejected)",
+      "Weakest role: worker, 1 of 2 agent runs failed in 30 days",
+      "Best kept change: Better briefs (5 → 8)",
+      'Lessons not relevant for 30 days: 1 of 2, e.g. "Old rule"',
+      "Next: 'agentcrew propose' for this week's one change",
+    ]);
   });
 });
 

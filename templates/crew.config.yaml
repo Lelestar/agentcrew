@@ -30,7 +30,7 @@ proof:
 {{proof}}
 
 hooks:
-  command: npx --no-install agentcrew   # or just `agentcrew` if installed globally (faster)
+  command: npx --no-install agentcrew   # with a global install: agentcrew
   inject_lessons: { enabled: true, max: 12 }
   log_failures: { enabled: true, heuristic: true }   # heuristic: detect failures from output when the harness gives no exit code (Codex)
   verify_before_stop: { enabled: true, max_attempts: 3, timeout_s: 300 }

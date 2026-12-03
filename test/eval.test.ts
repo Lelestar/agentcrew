@@ -207,6 +207,19 @@ describe("agentcrew eval", { timeout: 60_000 }, () => {
     expect(readdirSync(join(root, "evals/results"))).toHaveLength(1);
   });
 
+  it("runs tasks at the same time on request, and reports them in order", async () => {
+    const root = projectWithTask();
+    for (const n of ["b", "c"]) writeFileSync(join(root, `evals/golden/${n}.md`), TASK);
+    fakeClis();
+    vi.stubEnv("FAKE_AGENT_WRITE", "work.js");
+    answer({ items: [{ n: 1, pass: true, evidence: "x" }, { n: 2, pass: true, evidence: "x" }], note: "ok" });
+    const lines: string[] = [];
+    const run = await runEval(root, loadConfig(root), { hooksCommand: "node x.js", parallel: 2, onProgress: (l) => lines.push(l) });
+    expect(run.tasks.map((t) => [t.task, t.score])).toEqual([["add-work", 10], ["b", 10], ["c", 10]]);
+    expect(lines.indexOf("[2/3] b")).toBeLessThan(lines.findIndex((l) => l.includes("→")));
+    expect(lines).toContain("add-work: → 10/10");
+  });
+
   it("survives a program still running in the worktree", async () => {
     const root = makeProject();
     const wt = createTeamWorktree(root, loadConfig(root), { hooksCommand: "node x.js", purpose: "eval" });

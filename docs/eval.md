@@ -39,7 +39,10 @@ agentcrew eval                              # every task, team on lead_harness
 agentcrew eval add-json-flag --keep         # one task, and keep its copy to look at
 agentcrew eval --harness codex --label codex-team
 agentcrew eval --runner --label graph           # the whole team graph instead of one lead session
+agentcrew eval --parallel 3                     # three tasks at the same time (default: eval.parallel, 1)
 ```
+
+Run tasks in parallel only if your proof commands can run side by side (no fixed port, no shared database). It uses your subscription limits faster, not more.
 
 For each task, `eval`:
 

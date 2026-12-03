@@ -198,6 +198,7 @@ export const ConfigSchema = z
         dir: z.string().default("evals/golden").describe("Folder of the golden tasks (one markdown file each; README.md and files starting with _ are skipped)."),
         results_dir: z.string().default("evals/results").describe("Where `agentcrew eval` writes one JSON report per run."),
         timeout_min: z.number().positive().default(30).describe("Time limit for the team on one task."),
+        parallel: z.number().int().positive().default(1).describe("Golden tasks run at the same time. Faster, but their proof commands must be able to run side by side (ports, databases)."),
       })
       .strict()
       .prefault({}),

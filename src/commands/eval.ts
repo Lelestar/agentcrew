@@ -12,7 +12,7 @@ import { formatProofFailure, type ProofResult, runProofs } from "../core/proof.j
 import { loadTeam } from "../core/roles.js";
 import { createTeamWorktree, freezeWorktree, removeTeamWorktree, type TeamFile, type TeamWorktree } from "../core/worktree.js";
 import { runtimePaths } from "../hooks/handlers.js";
-import { Budget, newRunReport, type RunKind, type RunStatus, runGraph } from "./run.js";
+import { Budget, newRunReport, type RunKind, type RunReport, type RunStatus, runGraph } from "./run.js";
 
 /** Why a checklist item failed, in one word: all the proposer of team changes gets to know about it. */
 export const CAUSES = ["none", "missing", "wrong", "untested", "out-of-scope", "unverifiable"] as const;
@@ -64,6 +64,8 @@ export interface EvalOptions {
   harness?: string;
   label?: string;
   keep?: boolean;
+  /** Tasks at the same time. Default: eval.parallel. */
+  parallel?: number;
   now?: Date;
   /** Command the eval worktrees' hooks call. Default: this agentcrew, run by node. */
   hooksCommand?: string;
@@ -326,14 +328,14 @@ export function humanCorrections(changelog: string, runs: readonly { date?: stri
   return n;
 }
 
-function readRuns(root: string, cfg: Config): { date?: string; status?: string }[] {
+export function readRuns(root: string, cfg: Config): Partial<RunReport>[] {
   const dir = join(root, cfg.memory.dir, "runs");
   if (!existsSync(dir)) return [];
   return readdirSync(dir)
     .filter((f) => f.endsWith(".json"))
     .flatMap((f) => {
       try {
-        return [JSON.parse(readFileSync(join(dir, f), "utf8")) as { date?: string; status?: string }];
+        return [JSON.parse(readFileSync(join(dir, f), "utf8")) as Partial<RunReport>];
       } catch {
         return [];
       }
@@ -382,7 +384,7 @@ export async function runEval(root: string, cfg: Config, opts: EvalOptions = {})
 
   const now = opts.now ?? new Date();
   const stem = `${now.toISOString().slice(0, 19).replace(/:/g, "-")}${opts.label ? `-${opts.label.replace(/[^\w.-]+/g, "_")}` : ""}`;
-  const results: TaskResult[] = [];
+  const done: TaskResult[] = []; // by task, with holes while several run at once
   const resultsDir = join(root, cfg.eval.results_dir);
   let id: string | undefined;
   // Saved after every task, so an interrupted exam keeps what it already paid for.
@@ -392,19 +394,26 @@ export async function runEval(root: string, cfg: Config, opts: EvalOptions = {})
       id = stem;
       for (let n = 2; existsSync(join(resultsDir, `${id}.json`)); n++) id = `${stem}-${n}`;
     }
+    const results = done.filter(Boolean);
     const run: EvalRun = { id, ...(opts.label ? { label: opts.label } : {}), date: now.toISOString(), week: isoWeek(now), harness, tasks: results, summary: summarize(results) };
     mkdirSync(resultsDir, { recursive: true });
     writeFileSync(join(resultsDir, `${id}.json`), `${JSON.stringify(run, null, 2)}\n`);
     return run;
   };
   let run!: EvalRun;
-  for (const [i, task] of tasks.entries()) {
-    opts.onProgress?.(`[${i + 1}/${tasks.length}] ${task.name}`);
-    const r = await runTask(root, cfg, task, harness, opts);
-    opts.onProgress?.(`  → ${r.score !== undefined ? `${r.score}/10` : r.status}${r.error ? ` (${r.error.split("\n")[0]})` : ""}`);
-    results.push(r);
-    run = save();
-  }
+  const parallel = Math.min(opts.parallel ?? cfg.eval.parallel, tasks.length);
+  const queue = tasks.entries(); // shared: each lane takes the next task
+  const lane = async () => {
+    for (const [i, task] of queue) {
+      const say = (l: string) => opts.onProgress?.(parallel > 1 ? `${task.name}: ${l.trim()}` : l);
+      opts.onProgress?.(`[${i + 1}/${tasks.length}] ${task.name}`);
+      const r = await runTask(root, cfg, task, harness, { ...opts, onProgress: say });
+      say(`  → ${r.score !== undefined ? `${r.score}/10` : r.status}${r.error ? ` (${r.error.split("\n")[0]})` : ""}`);
+      done[i] = r;
+      run = save();
+    }
+  };
+  await Promise.all(Array.from({ length: parallel }, lane));
   if (opts.scoreboard !== false) addScoreboardRow(root, cfg, run);
   return run;
 }

@@ -6,7 +6,7 @@ import { type Config, ConfigError, findConfigFile, HARNESS_IDS, type HarnessId, 
 import { loadGoldenTasks } from "../core/golden.js";
 import { readText } from "../core/fsutil.js";
 import type { Usage } from "../adapters/types.js";
-import { git, mergeText, requireGitRepo } from "../core/git.js";
+import { git, mergeText, requireGitRepo, statusEntries } from "../core/git.js";
 import { roleModel, runHeadless, selfCommand } from "../core/headless.js";
 import { appendChangelog, changelogPath, editLessons, type FailureEntry, failuresPath, type Lesson, parseLessons, readJsonl, type ReviewEntry, reviewsPath } from "../core/memory.js";
 import { CREW_DIR, loadTeam } from "../core/roles.js";
@@ -66,7 +66,7 @@ export interface Proposal {
   original?: Record<string, string | null>;
   /** Once applied: what was on disk before and what was written, to undo it. */
   replaced?: Record<string, string | null>;
-  proposer: { harness: HarnessId; model?: string };
+  proposer: { harness: HarnessId | "human"; model?: string };
   status: ProposalStatus;
   ab?: AbResult;
   applied?: boolean;
@@ -337,14 +337,8 @@ export async function propose(root: string, cfg: Config, opts: ProposeOptions = 
   const t = cfg.loops.tuning;
   if (!cfg.roles[t.role]?.enabled) throw new ConfigError(`loops.tuning.role is '${t.role}' but crew.config.yaml has no enabled role with that name.`);
 
-  // One change at a time: test the pending proposal first, and let a kept one settle.
-  if (!opts.force) {
-    const past = listProposals(root, cfg);
-    const pending = past.find((p) => p.status === "pending");
-    if (pending) return { status: "refused", proposal: pending, message: `Proposal ${pending.id} is not tested yet: run 'agentcrew tune' first (or --force).` };
-    const kept = past.filter((p) => p.status === "kept" && now.getTime() - Date.parse(p.ab?.date ?? p.date) < t.min_days_between * 86_400_000).at(-1);
-    if (kept) return { status: "refused", proposal: kept, message: `Proposal ${kept.id} was kept less than ${t.min_days_between} days ago: one change at a time (or --force).` };
-  }
+  const busy = opts.force ? undefined : tooSoon(root, cfg, now);
+  if (busy) return busy;
 
   let harness: HarnessId;
   if (opts.via) {
@@ -367,11 +361,8 @@ export async function propose(root: string, cfg: Config, opts: ProposeOptions = 
   const problems = checkProposal(root, cfg, changed);
   if (problems.length) return { status: "error", message: `The proposal was refused:\n${problems.map((p) => `- ${p}`).join("\n")}` };
 
-  const slug = a.title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40).replace(/-+$/, "") || "change";
-  let id = `${now.toISOString().slice(0, 10)}-${slug}`;
-  for (let n = 2; existsSync(join(proposalsDir(root, cfg), `${id}.json`)); n++) id = `${now.toISOString().slice(0, 10)}-${slug}-${n}`;
   const proposal: Proposal = {
-    id,
+    id: newProposalId(root, cfg, a.title, now),
     date: now.toISOString(),
     base: git(root, ["rev-parse", "HEAD"]).out.trim(),
     title: a.title,
@@ -386,7 +377,80 @@ export async function propose(root: string, cfg: Config, opts: ProposeOptions = 
     status: "pending",
   };
   saveProposal(root, cfg, proposal);
-  return { status: "written", proposal, message: `Proposal written: ${cfg.memory.dir}/proposals/${id}.md. Read it, then test it with 'agentcrew tune' or turn it down with 'agentcrew propose --reject'.` };
+  return { status: "written", proposal, message: `Proposal written: ${cfg.memory.dir}/proposals/${proposal.id}.md. Read it, then test it with 'agentcrew tune' or turn it down with 'agentcrew propose --reject'.` };
+}
+
+/** One change at a time: test the pending proposal first, and let a kept one settle. */
+function tooSoon(root: string, cfg: Config, now: Date): ProposeReport | undefined {
+  const past = listProposals(root, cfg);
+  const days = cfg.loops.tuning.min_days_between;
+  const pending = past.find((p) => p.status === "pending");
+  if (pending) return { status: "refused", proposal: pending, message: `Proposal ${pending.id} is not tested yet: run 'agentcrew tune' first (or --force).` };
+  const kept = past.filter((p) => p.status === "kept" && now.getTime() - Date.parse(p.ab?.date ?? p.date) < days * 86_400_000).at(-1);
+  if (kept) return { status: "refused", proposal: kept, message: `Proposal ${kept.id} was kept less than ${days} days ago: one change at a time (or --force).` };
+  return undefined;
+}
+
+function newProposalId(root: string, cfg: Config, title: string, now: Date): string {
+  const slug = title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40).replace(/-+$/, "") || "change";
+  let id = `${now.toISOString().slice(0, 10)}-${slug}`;
+  for (let n = 2; existsSync(join(proposalsDir(root, cfg), `${id}.json`)); n++) id = `${now.toISOString().slice(0, 10)}-${slug}-${n}`;
+  return id;
+}
+
+/**
+ * A proposal from the human: their uncommitted edits to the team files (not the lessons, which change on their own).
+ * The edits move into the proposal, so the current team stays the baseline; `tune` puts them back if they win.
+ */
+export function proposeMine(root: string, cfg: Config, title: string, opts: { force?: boolean; now?: Date } = {}): ProposeReport {
+  requireGitRepo(root, "agentcrew propose --mine");
+  const now = opts.now ?? new Date();
+  if (!title.trim()) throw new ConfigError('propose --mine: say what the change is, e.g. agentcrew propose --mine "Lead at xhigh".');
+  const busy = opts.force ? undefined : tooSoon(root, cfg, now);
+  if (busy) return busy;
+
+  const committed = (path: string): string | null => {
+    const r = git(root, ["show", `HEAD:./${path}`]);
+    return r.ok ? lf(r.out) : null;
+  };
+  const config = configRel(root);
+  const before = committed(config);
+  if (before === null) throw new ConfigError(`${config} is not committed yet: commit the current team first, then edit it.`);
+  const paths = [...new Set(statusEntries(root).flatMap((e) => e.paths))].filter((p) => allowedTeamPath(root, cfg, p) && p !== `${cfg.memory.dir}/lessons.md`);
+  const changed = paths.filter((p) => onDisk(root, p) !== committed(p));
+  if (!changed.length) return { status: "nothing", message: `No uncommitted change to the team (${config}, ${CREW_DIR}/roles/, ${CREW_DIR}/skills/). Edit it, then run this again.` };
+  const gone = changed.filter((p) => onDisk(root, p) === null);
+  if (gone.length) throw new ConfigError(`${gone.join(", ")}: a proposal cannot delete files. Disable the role or empty the skill instead.`);
+  const files = changed.map((path) => ({ path, content: onDisk(root, path)! }));
+  // Compared with the committed config: the one on disk already has the change.
+  const problems = checkProposal(root, parseConfigText(before, config), files);
+  if (problems.length) return { status: "error", message: `This cannot be tested as a proposal, and your files are as you left them:\n${problems.map((p) => `- ${p}`).join("\n")}` };
+
+  const proposal: Proposal = {
+    id: newProposalId(root, cfg, title, now),
+    date: now.toISOString(),
+    base: git(root, ["rev-parse", "HEAD"]).out.trim(),
+    title: title.trim(),
+    problem: "An idea of the human.",
+    change: `See the diff of ${changed.join(", ")}.`,
+    expected: "A higher exam score, or the same work for less.",
+    files,
+    original: Object.fromEntries(changed.map((p) => [p, committed(p)])),
+    proposer: { harness: "human" },
+    status: "pending",
+  };
+  saveProposal(root, cfg, proposal); // before anything is put back: from here on the edits are safe
+  for (const [path, text] of Object.entries(proposal.original!)) {
+    git(root, ["--literal-pathspecs", "restore", "--staged", "--", path]); // fails for a file git does not know: nothing to unstage
+    if (text === null) rmSync(join(root, path), { force: true });
+    else writeFileSync(join(root, path), text);
+  }
+  resync(root);
+  return {
+    status: "written",
+    proposal,
+    message: `Your edits moved to ${cfg.memory.dir}/proposals/${proposal.id}.md and the team is back to the committed one. 'agentcrew tune' compares the two and puts your edits back if they win.`,
+  };
 }
 
 /** You read the proposal and do not want it: no exam is spent on it, and the next `propose` may write another one. */
