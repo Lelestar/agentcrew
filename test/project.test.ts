@@ -11,7 +11,7 @@ import { revert } from "../src/commands/revert.js";
 import { checkProofs } from "../src/commands/doctor.js";
 import { loadConfig, parseConfig } from "../src/core/config.js";
 import { parseLessons } from "../src/core/memory.js";
-import { DEFAULTS_DIR, splitFrontmatter } from "../src/core/roles.js";
+import { splitFrontmatter } from "../src/core/roles.js";
 import { hookCommand, LAUNCHER, windowsHookCommand } from "../src/generate/common.js";
 import { applyChanges, computeChanges, planAll, updateLocalExclude } from "../src/generate/sync.js";
 import { runHook } from "../src/hooks/run.js";
@@ -68,36 +68,6 @@ describe("init + sync", () => {
     put(root, ".crew/config.yaml", read(root, ".crew/config.yaml").replace(/^local: true.*\n/m, ""));
     updateLocalExclude(root, loadConfig(root), planned);
     expect(read(root, ".git/info/exclude")).not.toContain("agentcrew");
-  });
-
-  it("moves a project of agentcrew 0.12 into .crew/, and drops the copies nobody edited", () => {
-    const root = tempDir();
-    put(
-      root,
-      "crew.config.yaml",
-      '# yaml-language-server: $schema=./node_modules/agentcrew/schema.json\nversion: 1\nmemory:\n  dir: team\n  max_new_per_run: 5\nguardrails:\n  protected_paths: ["evals/**", "team/scoreboard.md", "team/runs/**", "team/proposals/**", ".env*"]\n',
-    );
-    put(root, ".crew/roles/critic.md", readFileSync(join(DEFAULTS_DIR, "roles/critic.md"), "utf8"));
-    put(root, ".crew/roles/worker.md", "My own worker.\n");
-    put(root, "team/lessons.md", "# Team lessons\n\n<!-- Written by the scribe. One lesson per line: \"- [YYYY-MM-DD] rule\". The newest are injected at session start. -->\n\n## Active\n\n## Retired\n");
-    put(root, "team/changelog.md", "# Team changelog\n- 2026-12-01 human: +1 lesson(s)\n");
-    put(root, "team/failures.jsonl", "");
-    put(root, "evals/golden/task.md", "# Task\n");
-    put(root, "CLAUDE.md", "<!-- agentcrew:begin -->\n@AGENTS.md\n<!-- agentcrew:end -->\n\nMy notes.\n");
-
-    const r = init(root);
-    expect(r.moved).toEqual(["team → .crew/team", "evals/golden → .crew/evals/golden", "crew.config.yaml → .crew/config.yaml"]);
-    expect(r.removed.sort()).toEqual([".crew/roles/critic.md", ".crew/team/failures.jsonl", ".crew/team/lessons.md", "CLAUDE.md (agentcrew's import, now in .claude/CLAUDE.md)"]);
-    const cfg = loadConfig(root);
-    expect(cfg.memory).toMatchObject({ dir: ".crew/team", max_new_per_run: 5 });
-    expect(cfg.guardrails.protected_paths).toContain(".crew/evals/**");
-    expect(read(root, ".crew/config.yaml")).toContain("$schema=../node_modules/");
-    for (const f of ["crew.config.yaml", "team", "evals", ".crew/roles/critic.md"]) expect(existsSync(join(root, f))).toBe(false);
-    expect(read(root, ".crew/roles/worker.md")).toBe("My own worker.\n");
-    expect(read(root, ".crew/team/changelog.md")).toContain("human: +1 lesson(s)");
-    expect(read(root, ".crew/evals/golden/task.md")).toBe("# Task\n");
-    expect(read(root, "CLAUDE.md")).toBe("My notes.\n");
-    expect(init(root).moved).toEqual([]);
   });
 
   it("produces an empty but valid proof list when nothing is detected", () => {

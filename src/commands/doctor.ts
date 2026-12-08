@@ -1,7 +1,6 @@
-import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { ADAPTERS, resolveBinary } from "../adapters/index.js";
-import { type Config, CONFIG_FILES, loadConfig } from "../core/config.js";
+import { type Config, loadConfig } from "../core/config.js";
 import { readText } from "../core/fsutil.js";
 import { isGitRepo } from "../core/git.js";
 import { probe } from "../core/proc.js";
@@ -77,7 +76,7 @@ export function doctor(root: string): Check[] {
         : {
             status: "warn",
             label: `${a.displayName} CLI not found ('${bin.command}' from ${bin.source})`,
-            detail: `Generated files and hooks do not need it (the harness runs them). Needed later for cross-model review. Just installed? Open a new terminal. Not on PATH? Set ${a.cli.envVar} or binaries.${a.id} in crew.config.yaml.`,
+            detail: `Generated files and hooks do not need it (the harness runs them). Needed later for cross-model review. Just installed? Open a new terminal. Not on PATH? Set ${a.cli.envVar} or binaries.${a.id} in .crew/config.yaml.`,
           },
     );
     for (const n of a.notes(cfg)) checks.push({ status: "warn", label: `${a.displayName}`, detail: n });
@@ -87,9 +86,6 @@ export function doctor(root: string): Check[] {
   if (cfg.harnesses.includes("claude-code")) {
     const claudeMd = readText(join(root, layout.claude)) ?? "";
     if (!/^@(\.\.\/)?AGENTS(\.override)?\.md\s*$/m.test(claudeMd)) checks.push({ status: "warn", label: `${layout.claude} does not import the team contract`, detail: "run 'agentcrew sync'" });
-  }
-  if (CONFIG_FILES.slice(3).some((f) => existsSync(join(root, f)))) {
-    checks.push({ status: "warn", label: "layout of agentcrew 0.12 or earlier", detail: "run 'agentcrew init' to move the config, the team memory and the exam into .crew/" });
   }
   if (cfg.local) {
     const seen = trackedPaths(root, planAll(root, cfg));

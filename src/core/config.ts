@@ -6,8 +6,7 @@ import { z } from "zod";
 export const HARNESS_IDS = ["claude-code", "codex"] as const;
 export type HarnessId = (typeof HARNESS_IDS)[number];
 
-/** Where the config lives. The files at the project root are the layout before 0.13, still read. */
-export const CONFIG_FILES = [".crew/config.yaml", ".crew/config.yml", ".crew/config.json", "crew.config.yaml", "crew.config.yml", "crew.config.json"] as const;
+export const CONFIG_FILES = [".crew/config.yaml", ".crew/config.yml", ".crew/config.json"] as const;
 export const CONFIG_FILE = ".crew/config.yaml";
 
 /** How agents are told to call agentcrew. Hooks take a faster way to the same program, see LAUNCHER. */

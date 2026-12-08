@@ -34,7 +34,7 @@ export interface HarnessAdapter {
   formatHook(hook: HookName, result: HookResult): HookOutput;
   /**
    * CLI binary looked up on PATH, and the args that print its version. Overrides, strongest first:
-   * env var `envVar` (one machine), then crew.config `binaries.<id>` (whole team). See resolveBinary().
+   * env var `envVar` (one machine), then `binaries.<id>` in .crew/config.yaml (whole team). See resolveBinary().
    */
   cli: { command: string; versionArgs: string[]; envVar: string };
   /** The project file that holds its hooks. */

@@ -35,8 +35,6 @@ To share the team later, remove `local: true` from `.crew/config.yaml`, run `age
 
 On Windows, if PowerShell refuses `npm` or `npx` ("running scripts is disabled"), write `npm.cmd`, `npx.cmd` and `agentcrew.cmd`.
 
-A project set up by agentcrew 0.12 or earlier: run `agentcrew init` once. It moves the config, `team/` and `evals/` into `.crew/`, and deletes the copies of built-in roles and skills you never edited.
-
 ## Every day: in Claude Code or Codex
 
 | You type | What happens |

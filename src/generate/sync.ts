@@ -7,7 +7,7 @@ import { git, gitPaths } from "../core/git.js";
 import type { Config } from "../core/config.js";
 import { normalizeEol, readText, writeText } from "../core/fsutil.js";
 import { CREW_DIR, loadTeam } from "../core/roles.js";
-import { agentsMdBlock, GENERATED_MARK, GENERATED_NOTE, upsertManagedBlock, withoutHooks } from "./common.js";
+import { agentsMdBlock, GENERATED_NOTE, upsertManagedBlock, withoutHooks } from "./common.js";
 
 export const MANIFEST = `${CREW_DIR}/generated.json`;
 
@@ -116,7 +116,7 @@ export function computeChanges(root: string, planned: PlannedFile[], opts: { for
     const current = readText(join(root, f.path));
     if (current === undefined) changes.push({ path: f.path, kind: "create", content: f.content });
     else if (normalizeEol(current) !== normalizeEol(f.content)) {
-      const theirs = f.ownership === "owned" && !(f.path in manifest.files) && !current.includes(GENERATED_MARK);
+      const theirs = f.ownership === "owned" && !(f.path in manifest.files) && !current.includes(GENERATED_NOTE);
       changes.push(theirs && !opts.force ? { path: f.path, kind: "conflict" } : { path: f.path, kind: "update", content: f.content });
     }
   }

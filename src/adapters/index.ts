@@ -8,7 +8,7 @@ export const ADAPTERS: Record<HarnessId, HarnessAdapter> = {
   codex,
 };
 
-/** The command used to run a harness CLI: env var override, then crew.config `binaries`, then the PATH name. */
+/** The command used to run a harness CLI: env var override, then `binaries` in .crew/config.yaml, then the PATH name. */
 export function resolveBinary(adapter: HarnessAdapter, cfg: Config, env: NodeJS.ProcessEnv = process.env): { command: string; source: string } {
   const fromEnv = env[adapter.cli.envVar]?.trim();
   if (fromEnv) return { command: fromEnv, source: adapter.cli.envVar };

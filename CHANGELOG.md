@@ -1,12 +1,14 @@
 # Changelog
 
+## 0.13.1
+
+- `init` no longer moves projects of 0.12 or earlier into `.crew/`, and only `.crew/config.yaml` is read: set such a project up again.
+
 ## 0.13.0
 
 - **Fewer files in your project.** agentcrew keeps its own in one folder, `.crew/`: the config (`.crew/config.yaml`), the team memory (`.crew/team/`) and the exam (`.crew/evals/`). Roles and skills come with agentcrew: `.crew/roles/` and `.crew/skills/` hold only the ones you change. Memory files are created when first needed. `CLAUDE.md` moved to `.claude/CLAUDE.md`. At the root, only what Claude Code and Codex read there is left: `.claude/`, `.codex/`, `.agents/`, `AGENTS.md`.
 - **Local mode:** `agentcrew init --local` keeps agentcrew out of git (`.git/info/exclude`), leaves the files the project commits alone (`AGENTS.override.md`, `CLAUDE.local.md`, `.claude/settings.local.json`), and calls the agentcrew installed on your machine. See [usage](docs/usage.md#without-committing-anything-local-mode).
 - **`/team` starts from your files as they are**, uncommitted changes included, and accepted work lands in your files, not committed. The result is also kept under `refs/crew/<run>`. It goes on a branch `crew/<run>` when the run is not accepted, when your files changed in the same places meanwhile, or with `run --branch`.
-
-To update a project of 0.12 or earlier: run `agentcrew init`. It moves `crew.config.yaml`, `team/` and `evals/` into `.crew/`, and deletes the copies of built-in roles and skills you never edited. Then `agentcrew sync`, and commit.
 
 ## 0.12.0
 

@@ -29,8 +29,8 @@ Day to day you work in Claude Code or Codex: write as usual, /team <task> for th
 end of a session (Codex: $team, $learn). Guide: docs/usage.md. The commands:
 
 Install
-  agentcrew init [--local]       Create .crew/config.yaml (never overwrites; moves a project of an earlier version into
-                                 .crew/). --local: keep agentcrew out of git, nothing to commit
+  agentcrew init [--local]       Create .crew/config.yaml (never overwrites). --local: keep agentcrew out of git,
+                                 nothing to commit
   agentcrew sync [--check] [--force]
                                  Generate native files for each harness (--check: exit 1 if out of date;
                                  --force: also replace files of yours that are in the way)
@@ -149,12 +149,9 @@ async function main(argv: string[]): Promise<number> {
   switch (command) {
     case "init": {
       const r = init(cwd, { local: values.local });
-      for (const f of r.moved) console.log(`  > ${f}`);
-      for (const f of r.removed) console.log(`  - ${f}`);
       for (const f of r.created) console.log(`  + ${f}`);
       for (const f of r.skipped) console.log(`  = ${f} (exists, kept)`);
       for (const n of r.notes) console.log(`Note: ${n}`);
-      if (r.moved.length) console.log("\nMoved to the layout of agentcrew 0.13: the team lives in .crew/. Built-in roles and skills you had not edited now come from agentcrew.");
       console.log(r.proof.length ? `\nDetected proof commands: ${r.proof.join(", ")}` : `\nNo proof commands detected: add them under \`proof:\` in ${CONFIG_FILE}.`);
       console.log(`Next: check ${CONFIG_FILE}, then run 'agentcrew sync'.`);
       return 0;
