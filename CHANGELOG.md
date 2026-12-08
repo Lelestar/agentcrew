@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.12.0
+
+- `/team <task>` in Claude Code (`$team` in Codex) gives a task to the whole team from the chat, every step enforced (`agentcrew run`), and reports the result branch.
+- How to use agentcrew, in three moments (install, every day, every week): in the README, `agentcrew --help` and the new [usage guide](docs/usage.md).
+
+To update a project: run `agentcrew init` (adds the `team` skill, keeps your files), then `agentcrew sync`.
+
 ## 0.11.1
 
 - Agents are told to use `npm.cmd` and `npx.cmd` when PowerShell refuses `npm` and `npx`. Run `agentcrew sync` after updating.

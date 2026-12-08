@@ -11,6 +11,8 @@ router ─┬─ question ── lead answers
                                                                    at most loops.fix_rounds, then you
 ```
 
+From the chat, type `/team <task>` (`$team` in Codex): the agent runs it for you and reports the result. From a terminal:
+
 ```sh
 agentcrew run "Add a --json flag to the report command, with a test"
 agentcrew run --file task.md

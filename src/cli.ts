@@ -25,12 +25,21 @@ const VERSION = (JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.
 
 const HELP = `agentcrew ${VERSION} — define an agent team once, run it in Claude Code, Codex and more.
 
-Usage:
+Day to day you work in Claude Code or Codex: write as usual, /team <task> for the whole team, /learn at the
+end of a session (Codex: $team, $learn). Guide: docs/usage.md. The commands:
+
+Install
   agentcrew init                 Scaffold crew.config.yaml, .crew/, team/ and evals/ (never overwrites)
   agentcrew sync [--check] [--force]
                                  Generate native files for each harness (--check: exit 1 if out of date;
                                  --force: also replace files of yours that are in the way)
   agentcrew doctor [--proof]     Check the environment and the generated files (--proof: also run each proof once)
+
+Work (usually started for you from the chat)
+  agentcrew run "<task>" | --file <task.md> [--harness <harness>] [--kind question|fix|feature] [--plan] [--keep]
+                                 The whole team on one task (/team): router, lead's briefs, workers in parallel
+                                 worktrees, cross-model critic and fix rounds, scribe. The result is a new
+                                 branch for you to review and merge (exit 0 accepted, 1 over to you, 2 error)
   agentcrew review [--task "<request>" | --file <brief.md>] [--via <harness>] [--base <ref>] [--skip-proof] [--json]
                                  Cross-model review of the uncommitted changes: runs the proofs, then asks
                                  the other provider for ACCEPT or REJECT (exit 0 / 1; 2 = could not review).
@@ -43,16 +52,14 @@ Usage:
   agentcrew lessons add "<rule>"  A lesson from your own correction (counts on the scoreboard)
   agentcrew lessons retire [--dry-run]
                                  Retire lessons not relevant for memory.retire_after_days, enforce the cap
-  agentcrew run "<task>" | --file <task.md> [--harness <harness>] [--kind question|fix|feature] [--plan] [--keep]
-                                 The whole team on one task: router, lead's briefs, workers in parallel
-                                 worktrees, cross-model critic and fix rounds, scribe. The result is a new
-                                 branch for you to review and merge (exit 0 accepted, 1 over to you, 2 error)
+  agentcrew revert [<id>]        Undo a change to the team (lessons, kept proposals), also once committed.
+                                 Without an id: the latest changes
+
+Measure and improve (weekly)
   agentcrew weekly               The two-minute weekly read: exam, reviews, weakest role, unused lessons, next step
   agentcrew eval [task…] [--harness <harness>] [--label <name>] [--runner] [--parallel <n>] [--keep] [--list]
                                  Golden-task exam: each task runs in a throwaway worktree with the current
                                  team, the other provider grades the checklist, a row goes to the scoreboard
-  agentcrew revert [<id>]        Undo a change to the team (lessons, kept proposals), also once committed.
-                                 Without an id: the latest changes
   agentcrew propose [--via <harness>] [--force] [--print-schedule] | --reject [<proposal>]
                                  Weekly tuning, step 1: one proposed change to the team, from the scoreboard,
                                  exams, reviews and runs, written to team/proposals/ and not applied.
@@ -62,6 +69,8 @@ Usage:
                                  the score clearly goes up and the cost per task grows at most
                                  loops.tuning.max_cost_increase
                                  (exit 0 kept and applied to the working tree, 1 dropped, 2 error)
+
+Internal
   agentcrew hook <name> --harness <claude-code|codex>
                                  Hook entry point (called by the harnesses, JSON on stdin)
 

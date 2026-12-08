@@ -196,6 +196,10 @@ export function agentsMdBlock(ir: TeamIR, cfg: Config): string {
     "- Main session: when a task is finished and the human corrected you on the way, end with one line in their language such as \"2 corrections to remember: type /learn\" (`$learn` in Codex). They are lost with the conversation otherwise. Do not start it yourself: lessons need the human's yes.",
   );
   out.push("");
+  out.push("### What the human may type");
+  out.push("- `/team <task>` (`$team` in Codex): the whole team on a task with every step enforced (`team` skill). For a feature, you may suggest it once.");
+  out.push("- `/learn` (`$learn` in Codex): proposes lessons from this session (`learn` skill).");
+  out.push("");
   out.push("### Never");
   for (const p of cfg.guardrails.protected_paths) out.push(`- edit \`${p}\``);
   for (const c of cfg.guardrails.blocked_commands) out.push(`- run \`${c}\``);

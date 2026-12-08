@@ -43,6 +43,7 @@ export function renderTemplate(text: string, cfg: Config): string {
     fix_rounds: String(cfg.loops.fix_rounds),
     memory_dir: cfg.memory.dir,
     agentcrew: cfg.hooks.command,
+    run_timeout: String(cfg.run.timeout_min),
     max_new_lessons: String(cfg.memory.max_new_per_run),
     max_active_lessons: String(cfg.memory.max_active_lessons),
   };

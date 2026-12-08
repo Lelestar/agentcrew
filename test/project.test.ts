@@ -56,6 +56,9 @@ describe("init + sync", () => {
     expect(toml.developer_instructions).toContain("team/");
     expect(read(root, ".agents/skills/learn/SKILL.md")).toBe(read(root, ".claude/skills/learn/SKILL.md"));
     expect(read(root, ".claude/skills/learn/SKILL.md")).toContain("Run `npx --no-install agentcrew learn`");
+    expect(read(root, ".agents/skills/team/SKILL.md")).toContain("run --file .crew/.state/team-task.md` from the project root. It runs the router");
+    expect(read(root, ".claude/skills/team/SKILL.md")).toContain("up to 60 minutes");
+    expect(read(root, "AGENTS.md")).toContain("`/team <task>` (`$team` in Codex)");
 
     const settings = JSON.parse(read(root, ".claude/settings.json"));
     expect(Object.keys(settings.hooks)).toEqual(["SessionStart", "PreToolUse", "PostToolUseFailure", "Stop"]);
