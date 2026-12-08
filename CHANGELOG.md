@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.13.3
+
+- **Global install from a release.** `npm i -g github:Lelestar/agentcrew` fails with npm 11: npm builds a package from git with a second install, which a global install makes global too, so TypeScript is missing. Each version now has a GitHub release with the package already built: `npm i -g https://github.com/Lelestar/agentcrew/releases/latest/download/agentcrew.tgz`.
+
 ## 0.13.2
 
 - `doctor` checks the hook command the way Claude Code and Codex run it, through a shell. It reported the command of local mode (`node "<path>/cli.js"`) as failing, though the hooks worked.

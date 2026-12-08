@@ -63,7 +63,7 @@ const DEFAULT_COMMAND_LINE = /^(\s+)command:\s*npx --no-install agentcrew\b.*$/m
  */
 function localCommand(text: string, result: InitResult): string {
   const self = selfCommand();
-  if (/[\/]_npx[\/]/.test(self)) result.notes.push("agentcrew runs from npx's cache, which gets cleaned: install it globally (npm i -g github:Lelestar/agentcrew), then run 'agentcrew init --local' again.");
+  if (/[\/]_npx[\/]/.test(self)) result.notes.push("agentcrew runs from npx's cache, which gets cleaned: install it globally (npm i -g https://github.com/Lelestar/agentcrew/releases/latest/download/agentcrew.tgz), then run 'agentcrew init --local' again.");
   return text.replace(DEFAULT_COMMAND_LINE, (_m, indent: string) => `${indent}command: '${self}'   # local mode: the agentcrew of this machine`);
 }
 

@@ -22,11 +22,12 @@ The project gets one folder of its own, `.crew/`: the config, the team memory (`
 To try agentcrew on a project, or use it alone on a shared one, keep it out of git:
 
 ```sh
-npm i -g github:Lelestar/agentcrew   # global: nothing goes into the project's package.json
+npm i -g https://github.com/Lelestar/agentcrew/releases/latest/download/agentcrew.tgz
 agentcrew init --local
 agentcrew sync
 ```
 
+- agentcrew is installed globally, from the package of the latest [release](https://github.com/Lelestar/agentcrew/releases): nothing goes into the project's `package.json`. The same command updates it.
 - agentcrew's files are listed in `.git/info/exclude`, git's ignore list for your copy only: `git status` stays clean.
 - Files the project already commits are left alone. If it has an `AGENTS.md`, Codex reads `AGENTS.override.md` instead: a copy of it with the team contract on top, which `sync` refreshes. Claude Code gets its hooks from `.claude/settings.local.json`, and its instructions from `.claude/CLAUDE.md`, or `CLAUDE.local.md` when the project commits that one.
 - Hooks and agents call the agentcrew installed on your machine, by its path.

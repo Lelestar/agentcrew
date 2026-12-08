@@ -1,0 +1,59 @@
+name: release
+
+# When ci passes on main with a version that has no release yet: build the package once and attach it to a GitHub
+# release, so `npm i -g <url>` installs it without building (a global install from git cannot build it).
+on:
+  workflow_run:
+    workflows: [ci]
+    types: [completed]
+    branches: [main]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    if: github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push'
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      SHA: ${{ github.event.workflow_run.head_sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+      - name: version
+        id: v
+        run: |
+          v=$(node -p "require('./package.json').version")
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+          if gh release view "v$v" > /dev/null 2>&1; then echo "exists=true" >> "$GITHUB_OUTPUT"; fi
+      - uses: actions/setup-node@v4
+        if: steps.v.outputs.exists != 'true'
+        with:
+          node-version: 24
+          cache: npm
+      - name: build the package
+        if: steps.v.outputs.exists != 'true'
+        run: |
+          npm ci
+          npm run build
+          npm pkg delete scripts.prepare   # already built: nothing to run at install
+          npm pack
+          cp "agentcrew-${{ steps.v.outputs.version }}.tgz" agentcrew.tgz
+      - name: release
+        if: steps.v.outputs.exists != 'true'
+        run: |
+          v="${{ steps.v.outputs.version }}"
+          # The notes: this version's section of CHANGELOG.md.
+          node -e '
+            const v = process.argv[1];
+            const lines = require("fs").readFileSync("CHANGELOG.md", "utf8").split(/\r?\n/);
+            const start = lines.indexOf("## " + v);
+            const rest = start < 0 ? [] : lines.slice(start + 1);
+            const end = rest.findIndex((l) => l.startsWith("## "));
+            const notes = (end < 0 ? rest : rest.slice(0, end)).join("\n").trim();
+            const install = "Install or update: `npm i -g https://github.com/Lelestar/agentcrew/releases/latest/download/agentcrew.tgz`";
+            require("fs").writeFileSync("notes.md", notes + "\n\n" + install + "\n");
+          ' "$v"
+          gh release create "v$v" "agentcrew-$v.tgz" agentcrew.tgz --target "$SHA" --title "agentcrew $v" --notes-file notes.md
