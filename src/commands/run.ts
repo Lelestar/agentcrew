@@ -3,7 +3,7 @@ import { dirname, join } from "node:path";
 import { z } from "zod";
 import type { Usage } from "../adapters/types.js";
 import { type Config, ConfigError, findConfigFile, HARNESS_IDS, type HarnessId, resolveRoleHarness, roleMode } from "../core/config.js";
-import { git, gitPaths, requireGitRepo, statusEntries, untrackedFiles } from "../core/git.js";
+import { git, gitPaths, requireGitRepo, snapshotTree, statusEntries, untrackedFiles } from "../core/git.js";
 import { expandBraces, matchesGlob, protectedBy } from "../core/glob.js";
 import { addUsage, type HeadlessOutcome, headlessEdit, missingCli, roleModel, runAgent, runHeadless, selfCommand } from "../core/headless.js";
 import { readLessons, recentLessons } from "../core/memory.js";
@@ -110,10 +110,16 @@ export interface RunReport {
   steps: RunStep[];
   usage: Usage;
   duration_s: number;
-  /** The branch with the result, its parent commit, and the files it changes. */
-  branch?: string;
+  /** Where the work starts from: a commit of the project's files at the start, or HEAD when nothing was uncommitted. */
   base?: string;
+  uncommitted?: boolean;
+  /** The files the team changed, and its work as one commit on top of `base` (refs/crew/<id>). */
   files?: string[];
+  result?: string;
+  /** Accepted work applied to the project's files, not committed. */
+  applied?: boolean;
+  /** Otherwise the branch that holds it. */
+  branch?: string;
   close?: { status: string; added: string[]; retired: string[]; error?: string };
   notes: string[];
   error?: string;
@@ -693,6 +699,8 @@ export interface RunOptions {
   kind?: string;
   planOnly?: boolean;
   keep?: boolean;
+  /** Leave the result on a branch, even when accepted: the project's files are not touched. */
+  branch?: boolean;
   now?: Date;
   /** Command the worktrees' hooks call. Default: this agentcrew, run by node. */
   hooksCommand?: string;
@@ -704,7 +712,7 @@ function runId(root: string, cfg: Config, now: Date, task: string): string {
   const slug = firstLine(task).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 32).replace(/-+$/, "") || "task";
   const stem = `${stamp}-${slug}`;
   let id = stem;
-  for (let n = 2; git(root, ["rev-parse", "--verify", "--quiet", `refs/heads/${cfg.run.branch_prefix}${id}`]).ok || existsSync(runReportPath(root, cfg, id)); n++) id = `${stem}-${n}`;
+  for (let n = 2; git(root, ["rev-parse", "--verify", "--quiet", `refs/heads/${cfg.run.branch_prefix}${id}`]).ok || git(root, ["rev-parse", "--verify", "--quiet", `refs/crew/${id}`]).ok || existsSync(runReportPath(root, cfg, id)); n++) id = `${stem}-${n}`;
   return id;
 }
 
@@ -725,11 +733,29 @@ function collectMemory(root: string, cfg: Config, dirs: readonly string[]): void
   }
 }
 
+/** Results of earlier runs kept under refs/crew/, newest first, so an applied run can still be found. */
+export const KEPT_RESULTS = 20;
+
 /**
- * Puts the team's work on a new branch from the starting commit, as one commit: the diff from the frozen
- * team setup, so the setup itself (current team files, install artifacts) never lands on the branch.
+ * The starting point of a run: the project as it is, uncommitted changes and new files included (not ignored ones),
+ * as a commit on top of HEAD that no branch points to. HEAD itself when nothing changed.
  */
-function commitToBranch(ctx: GraphContext, id: string): void {
+export function startingPoint(root: string, id: string): { commit: string; uncommitted: boolean } {
+  const head = git(root, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]).out.trim();
+  if (!head) throw new Error("agentcrew run needs a first commit in the repository.");
+  const tree = snapshotTree(root);
+  if (!tree || tree === git(root, ["rev-parse", "HEAD^{tree}"]).out.trim()) return { commit: head, uncommitted: false };
+  const c = git(root, [...AGENTCREW_IDENTITY, "commit-tree", tree, "-p", head, "-m", `agentcrew run ${id}: your files at the start, uncommitted changes included`]);
+  if (!c.ok) throw new Error(`git commit-tree failed: ${c.err}`);
+  return { commit: c.out.trim(), uncommitted: true };
+}
+
+/**
+ * Hands the team's work over: one commit on top of the starting point (the diff from the frozen team setup, so the
+ * setup itself never lands there), kept under refs/crew/<id>. Accepted work is then applied to the project's files,
+ * not committed, unless they changed meanwhile in the same places; otherwise the commit goes on a new branch.
+ */
+function deliver(ctx: GraphContext, root: string, id: string, toBranch: boolean): void {
   const { cfg, wt, report } = ctx;
   const dir = wt.dir;
   commitAll(dir, cfg, "remaining work");
@@ -743,17 +769,16 @@ function commitToBranch(ctx: GraphContext, id: string): void {
   const guarded = files.filter((f) => protectedBy(f, cfg.guardrails.protected_paths));
   if (guarded.length) {
     if (report.status === "accepted") report.status = "needs-human";
-    report.error = [report.error, `The team changed protected files: ${guarded.join(", ")}. Check them before you merge.`].filter(Boolean).join("\n");
+    report.error = [report.error, `The team changed protected files: ${guarded.join(", ")}. Check them before you take the work.`].filter(Boolean).join("\n");
   }
   // Git writes the patch itself: files that are not UTF-8 would not survive a trip through a JS string.
   const patchFile = join(dirname(dir), "result.patch");
   const patch = git(dir, ["diff", "--binary", "--no-color", "--no-ext-diff", "--no-textconv", `--output=${patchFile}`, wt.setupCommit!, "HEAD", "--", ".", ...ex]);
   if (!patch.ok) throw new Error(`git diff failed: ${patch.err}`);
-  const branch = `${cfg.run.branch_prefix}${id}`;
-  const co = git(dir, ["checkout", "-q", "-f", "-b", branch, wt.baseCommit]);
-  if (!co.ok) throw new Error(`git checkout -b ${branch} failed: ${co.err}`);
+  const co = git(dir, ["checkout", "-q", "-f", "--detach", wt.baseCommit]);
+  if (!co.ok) throw new Error(`git checkout failed: ${co.err}`);
   const apply = git(dir, ["apply", "--cached", "--binary", "--whitespace=nowarn", patchFile]);
-  if (!apply.ok) throw new Error(`could not apply the team's work on ${branch}: ${apply.err}`);
+  if (!apply.ok) throw new Error(`could not apply the team's work on its starting point: ${apply.err}`);
 
   const title = firstLine(ctx.task).slice(0, 72);
   const last = report.reviews.at(-1);
@@ -768,18 +793,32 @@ function commitToBranch(ctx: GraphContext, id: string): void {
   writeFileSync(msgFile, `${body}\n`);
   const ident = git(dir, ["config", "user.email"]).out.trim() ? [] : AGENTCREW_IDENTITY;
   const commit = git(dir, [...ident, "commit", "-q", "--no-verify", "-F", msgFile]);
-  if (!commit.ok) throw new Error(`git commit on ${branch} failed: ${commit.err}`);
+  if (!commit.ok) throw new Error(`git commit failed: ${commit.err}`);
   git(dir, ["reset", "-q", "--hard"]); // the patch only went to the index: bring the files along, for --keep
-  Object.assign(report, { branch, base: wt.baseCommit.slice(0, 12), files });
+  const result = git(dir, ["rev-parse", "HEAD"]).out.trim();
+  const backup = `refs/crew/${id}`;
+  git(root, ["update-ref", backup, result]);
+  pruneResults(root);
+  Object.assign(report, { base: wt.baseCommit.slice(0, 12), files, result: backup });
+
+  if (report.status === "accepted" && !toBranch) {
+    // The same patch on the project's files: they are the starting point, plus what changed during the run.
+    if (git(root, ["apply", "--check", "--binary", patchFile]).ok && git(root, ["apply", "--binary", "--whitespace=nowarn", patchFile]).ok) {
+      report.applied = true;
+      return;
+    }
+    report.notes.push("Not applied to your files: they changed during the run in the same places.");
+  }
+  const branch = `${cfg.run.branch_prefix}${id}`;
+  const b = git(root, ["branch", branch, result]);
+  if (!b.ok) throw new Error(`git branch ${branch} failed: ${b.err}`);
+  report.branch = branch;
 }
 
-/** Uncommitted changes outside the team files: the run starts from HEAD and will not see them. */
-function dirtyOutsideTeam(root: string, cfg: Config): string[] {
-  const team = [cfg.memory.dir, CREW_DIR, ".claude/worktrees", cfg.eval.results_dir];
-  const config = findConfigFile(root);
-  return statusEntries(root)
-    .map((e) => e.paths[0]!)
-    .filter((f) => !team.some((t) => f === t || f.startsWith(`${t}/`)) && !(config && join(root, f) === config));
+/** Keeps the newest KEPT_RESULTS results under refs/crew/. */
+function pruneResults(root: string): void {
+  const refs = git(root, ["for-each-ref", "--sort=-creatordate", "--format=%(refname)", "refs/crew/"]).out.split("\n").filter(Boolean);
+  for (const r of refs.slice(KEPT_RESULTS)) git(root, ["update-ref", "-d", r]);
 }
 
 /** An empty report, filled in by runGraph. */
@@ -788,7 +827,7 @@ export function newRunReport(id: string, task: string, harness: HarnessId, now: 
 }
 
 export async function run(root: string, cfg: Config, task: string, opts: RunOptions = {}): Promise<RunReport> {
-  requireGitRepo(root, "agentcrew run (the team works on a new branch)");
+  requireGitRepo(root, "agentcrew run");
   task = task.trim();
   if (!task) throw new ConfigError("agentcrew run: give the task as text or with --file.");
   const lead = opts.harness ?? cfg.lead_harness;
@@ -796,21 +835,21 @@ export async function run(root: string, cfg: Config, task: string, opts: RunOpti
   if (opts.kind && !(RUN_KINDS as readonly string[]).includes(opts.kind)) throw new ConfigError(`--kind: expected ${RUN_KINDS.join(", ")}`);
   if (!roleName(cfg, "lead")) throw new ConfigError("agentcrew run needs an enabled role with mode: main (the lead).");
   if (!roleName(cfg, "worker")) throw new ConfigError("agentcrew run needs an enabled 'worker' role.");
-  if (!cfg.roles[cfg.review.role]?.enabled) throw new ConfigError(`review.role is '${cfg.review.role}' but crew.config.yaml has no enabled role with that name.`);
+  if (!cfg.roles[cfg.review.role]?.enabled) throw new ConfigError(`review.role is '${cfg.review.role}' but the config has no enabled role with that name.`);
 
   const now = opts.now ?? new Date();
   const started = Date.now();
   const id = runId(root, cfg, now, task);
   const report = newRunReport(id, task, lead as HarnessId, now);
-  const dirty = dirtyOutsideTeam(root, cfg);
-  if (dirty.length) report.notes.push(`Uncommitted changes are not part of the run (the team starts from HEAD): ${dirty.slice(0, 5).join(", ")}${dirty.length > 5 ? "…" : ""}`);
 
   let wt: TeamWorktree | undefined;
   let keep = !!opts.keep;
   const ctx = { workerDirs: [] as string[] } as Partial<GraphContext> & { workerDirs: string[] };
   try {
     opts.onProgress?.(`agentcrew run ${id}`);
-    wt = createTeamWorktree(root, cfg, { hooksCommand: opts.hooksCommand ?? selfCommand(), purpose: "run" });
+    const start = startingPoint(root, id);
+    if (start.uncommitted) report.uncommitted = true;
+    wt = createTeamWorktree(root, cfg, { base: start.commit, hooksCommand: opts.hooksCommand ?? selfCommand(), purpose: "run" });
     if (cfg.headless.setup.length) {
       opts.onProgress?.(`setup: ${cfg.headless.setup.length} command(s)`);
       const s = await runProofs(cfg.headless.setup, { cwd: wt.dir, budgetMs: 20 * 60_000, tailLines: 20 });
@@ -831,7 +870,7 @@ export async function run(root: string, cfg: Config, task: string, opts: RunOpti
     await runGraph(ctx as GraphContext);
     collectMemory(root, cfg, [wt.dir, ...ctx.workerDirs]);
     if (["accepted", "needs-human", "budget", "error"].includes(report.status) && report.kind && report.kind !== "question") {
-      commitToBranch(ctx as GraphContext, id);
+      deliver(ctx as GraphContext, root, id, !!opts.branch);
     }
   } catch (e) {
     report.status = "error";
@@ -891,7 +930,16 @@ export function formatRun(r: RunReport, cfg: Config): string {
   for (const n of r.notes) out.push(`Note: ${n}`);
   const u = r.usage;
   out.push("", `${r.duration_s}s · ${kTok(u.tokens_in + u.tokens_out)} tok + ${kTok(u.tokens_cached)} cached${u.cost_usd !== undefined ? ` · ~$${u.cost_usd.toFixed(2)} API` : ""} · ${r.steps.length} agent run(s)`);
-  if (r.branch) out.push(`Result on branch ${r.branch} (from ${r.base}, ${r.files?.length ?? 0} file(s)). Review it, then merge it yourself: git diff ${r.base}...${r.branch}`);
+  const files = r.files ?? [];
+  const n = `${files.slice(0, 10).join(", ")}${files.length > 10 ? `, and ${files.length - 10} more` : ""}`;
+  if (r.applied) {
+    out.push(`Applied to your files, not committed: ${n}.`);
+    out.push(`  Review with 'git status' and 'git diff'${r.uncommitted ? " (your own uncommitted changes show there too)" : ""}, then commit. Kept as ${r.result}.`);
+  } else if (r.branch) {
+    out.push(`Result on branch ${r.branch}, on top of ${r.uncommitted ? `your files as they were at the start (${r.base})` : r.base}: ${n}.`);
+    out.push(`  See it:  git diff ${r.base} ${r.branch}`);
+    out.push(`  Take it: ${r.uncommitted ? "commit your own changes first, then " : ""}git cherry-pick ${r.branch}`);
+  }
   if (r.worktree) out.push(`Worktree kept: ${r.worktree}`);
   if (r.close) out.push(`Scribe: ${r.close.status}${r.close.added.length ? `, +${r.close.added.length} lesson(s)` : ""}${r.close.retired.length ? `, retired ${r.close.retired.length}` : ""}${r.close.error ? ` (${r.close.error})` : ""}`);
   out.push(`Report: ${cfg.memory.dir}/runs/${r.id}.json`);

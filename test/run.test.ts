@@ -1,13 +1,17 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { runEval } from "../src/commands/eval.js";
-import { type Brief, normalizeBriefs, overlappingBriefs, ownsFile, run } from "../src/commands/run.js";
+import { type Brief, formatRun, normalizeBriefs, overlappingBriefs, ownsFile, run } from "../src/commands/run.js";
+import { init } from "../src/commands/init.js";
 import { loadConfig } from "../src/core/config.js";
-import { cleanHarnessEnv, fakeClis, type FakeRule, git, makeProject, script } from "./helpers.js";
+import { applyChanges, computeChanges, planAll, updateLocalExclude } from "../src/generate/sync.js";
+import { cleanHarnessEnv, fakeClis, type FakeRule, git, makeProject, put, script, tempDir } from "./helpers.js";
 
 const read = (root: string, p: string) => readFileSync(join(root, p), "utf8");
+/** A file the run wrote into the project: git gives it the line endings of the checkout (CRLF with core.autocrlf). */
+const text = (root: string, f: string) => read(root, f).replace(/\r\n/g, "\n");
 const out = (cwd: string, ...args: string[]) => spawnSync("git", args, { cwd, encoding: "utf8" }).stdout;
 const HOOKS = { hooksCommand: "node x.js" };
 
@@ -50,10 +54,10 @@ describe("brief helpers", () => {
 });
 
 describe("agentcrew run", { timeout: 120_000 }, () => {
-  it("runs a feature through the whole graph and leaves the result on a branch", async () => {
+  it("runs a feature through the whole graph from the user's files, and puts the result in them", async () => {
     const root = makeProject();
     const cli = fakeClis();
-    writeFileSync(join(root, "notes.txt"), "uncommitted work of the user\n");
+    put(root, "notes.txt", "uncommitted work of the user\n");
     script([
       route("feature"),
       {
@@ -90,7 +94,7 @@ describe("agentcrew run", { timeout: 120_000 }, () => {
       ["REJECT", "codex"],
       ["ACCEPT", "codex"],
     ]);
-    expect(r.notes[0]).toContain("notes.txt");
+    expect(r.uncommitted).toBe(true);
 
     // Who did what: the router and lead read only, workers in their own worktrees with the team hooks, the fix to the owner.
     const log = cli.history();
@@ -112,20 +116,25 @@ describe("agentcrew run", { timeout: 120_000 }, () => {
     expect(log.find((c) => c.rule === FIX)!.prompt).toContain("## Brief a: Add a");
     expect(log.find((c) => c.rule === "# Integrate the workers")!.prompt).toContain("worker a went out of scope");
 
-    // The branch holds the team's work only, as one commit on the starting commit.
-    expect(r.branch).toBe("crew/20261202-1000-add-a-and-b");
-    expect(out(root, "diff", "--name-only", "HEAD", r.branch!).trim().split("\n").sort()).toEqual(["index.js", "src/a.js", "src/a.js.reviewed", "src/b.js"]);
-    expect(out(root, "show", `${r.branch}:src/a.js`)).toBe("export const a = 2;\n");
-    expect(out(root, "log", "--format=%s", `HEAD..${r.branch}`).trim()).toBe("Add a and b");
+    // The team started from the user's files, uncommitted ones included, and its work is one commit on top, kept.
+    expect(r.result).toBe("refs/crew/20261202-1000-add-a-and-b");
+    expect(out(root, "show", `${r.result}~1:notes.txt`)).toBe("uncommitted work of the user\n");
+    expect(out(root, "rev-parse", `${r.result}~2`)).toBe(out(root, "rev-parse", "HEAD"));
+    expect(out(root, "diff", "--name-only", `${r.result}~1`, r.result!).trim().split("\n").sort()).toEqual(["index.js", "src/a.js", "src/a.js.reviewed", "src/b.js"]);
+    expect(out(root, "log", "-1", "--format=%s", r.result!).trim()).toBe("Add a and b");
 
-    // The user's checkout is untouched, the worktrees are gone, the team memory is back in the project.
-    expect(existsSync(join(root, "src/a.js"))).toBe(false);
+    // Accepted: the work is in the user's files, not committed, next to their own changes. No branch, no worktree left.
+    expect(r.applied).toBe(true);
+    expect(r.branch).toBeUndefined();
+    expect(text(root, "src/a.js")).toBe("export const a = 2;\n");
+    expect(text(root, "index.js")).toBe("export * from './src/a.js';\n");
     expect(read(root, "notes.txt")).toBe("uncommitted work of the user\n");
+    expect(out(root, "log", "--format=%s").trim()).toBe("init");
     expect(out(root, "worktree", "list").trim().split("\n")).toHaveLength(1);
-    expect(out(root, "branch", "--list").trim().split("\n")).toHaveLength(2);
-    expect(read(root, "team/reviews.jsonl").trim().split("\n")).toHaveLength(2);
-    expect(read(root, "team/lessons.md")).toContain("Test the edge you change");
-    expect(JSON.parse(read(root, `team/runs/${r.id}.json`))).toMatchObject({ status: "accepted", branch: r.branch });
+    expect(out(root, "branch", "--list").trim().split("\n")).toHaveLength(1);
+    expect(read(root, ".crew/team/reviews.jsonl").trim().split("\n")).toHaveLength(2);
+    expect(read(root, ".crew/team/lessons.md")).toContain("Test the edge you change");
+    expect(JSON.parse(read(root, `.crew/team/runs/${r.id}.json`))).toMatchObject({ status: "accepted", applied: true, result: r.result });
     expect(r.usage.tokens_out).toBeGreaterThan(0);
   });
 
@@ -177,7 +186,7 @@ describe("agentcrew run", { timeout: 120_000 }, () => {
 
   it("joins the finished briefs when the budget runs out", async () => {
     const root = makeProject();
-    writeFileSync(join(root, "crew.config.yaml"), read(root, "crew.config.yaml").replace("parallel: 3", "parallel: 1").replace("timeout_min: 60", "timeout_min: 60\n  max_tokens: 400"));
+    put(root, ".crew/config.yaml", read(root, ".crew/config.yaml").replace("parallel: 3", "parallel: 1").replace("timeout_min: 60", "timeout_min: 60\n  max_tokens: 400"));
     fakeClis(); // 210 tokens per Claude run: the plan and the first worker use up the budget
     script([plan(brief("a"), brief("b")), { match: "## Brief a:", edit: true, write: { "src/a.js": "1\n" } }]);
     const r = await run(root, loadConfig(root), "Add a and b", { ...HOOKS, kind: "feature" });
@@ -188,7 +197,7 @@ describe("agentcrew run", { timeout: 120_000 }, () => {
 
   it("puts every file in its place whatever the git config, the encoding or the name", async () => {
     const root = makeProject();
-    writeFileSync(join(root, "latin1.txt"), Buffer.from("caf\xe9 cr\xe8me\n", "latin1"));
+    put(root, "latin1.txt", Buffer.from("caf\xe9 cr\xe8me\n", "latin1"));
     git(root, "add", "-A");
     git(root, "commit", "-qm", "latin1");
     git(root, "config", "diff.noprefix", "true");
@@ -199,14 +208,16 @@ describe("agentcrew run", { timeout: 120_000 }, () => {
     const r = await run(root, loadConfig(root), "Add a and b", { ...HOOKS, kind: "feature" });
     expect(r.error).toBeUndefined();
     expect(r.status).toBe("accepted");
-    expect(out(root, "diff", "--name-only", "-z", "HEAD", r.branch!).split("\0").filter(Boolean).sort()).toEqual(["latin1.txt", "src/é.js"]);
-    expect(out(root, "show", `${r.branch}:latin1.txt`)).toBe("ascii\n");
+    expect(r.applied).toBe(true);
+    expect([...r.files!].sort()).toEqual(["latin1.txt", "src/é.js"]);
+    expect(text(root, "latin1.txt")).toBe("ascii\n");
+    expect(text(root, "src/é.js")).toBe("1\n");
   });
 
   it("closes the run together with the failures from before it", async () => {
     const root = makeProject();
     const cli = fakeClis();
-    writeFileSync(join(root, "team/failures.jsonl"), `${JSON.stringify({ ts: new Date(Date.now() - 3_600_000).toISOString(), harness: "codex", command: "npm run earlier", detection: "exit-code", output_tail: "x" })}\n`);
+    put(root, ".crew/team/failures.jsonl", `${JSON.stringify({ ts: new Date(Date.now() - 3_600_000).toISOString(), harness: "codex", command: "npm run earlier", detection: "exit-code", output_tail: "x" })}\n`);
     script([{ match: "## Brief fix:", edit: true, write: { "fix.js": "ok\n" } }, accept, scribe]);
     const r = await run(root, loadConfig(root), "Fix it", { ...HOOKS, kind: "fix" });
     expect(r.close?.status).toBe("applied");
@@ -221,8 +232,55 @@ describe("agentcrew run", { timeout: 120_000 }, () => {
     expect(r).toMatchObject({ status: "accepted", kind: "fix" });
     expect(r.plan).toBeUndefined();
     expect(cli.history().map((c) => c.rule)).toEqual([ROUTE, "## Brief fix:", REVIEW]);
-    expect(out(root, "show", `${r.branch}:fix.js`)).toBe("ok\n");
+    expect(text(root, "fix.js")).toBe("ok\n");
     expect(r.close?.status).toBe("nothing");
+  });
+
+  it("leaves accepted work on a branch when the files changed meanwhile, or on request", async () => {
+    const root = makeProject();
+    fakeClis();
+    script([{ match: "## Brief fix:", edit: true, write: { "fix.js": "ok\n" } }, accept, scribe]);
+    // The user writes fix.js while the team works on it.
+    let lines = 0;
+    const onProgress = () => {
+      if (++lines === 2) put(root, "fix.js", "the user's own\n");
+    };
+    const r = await run(root, loadConfig(root), "Fix fix.js", { ...HOOKS, kind: "fix", onProgress });
+    expect(r).toMatchObject({ status: "accepted", branch: `crew/${r.id}` });
+    expect(r.applied).toBeUndefined();
+    expect(r.notes).toContain("Not applied to your files: they changed during the run in the same places.");
+    expect(text(root, "fix.js")).toBe("the user's own\n");
+    expect(out(root, "show", `${r.branch}:fix.js`)).toBe("ok\n");
+    expect(formatRun(r, loadConfig(root))).toContain(`git cherry-pick ${r.branch}`);
+
+    rmSync(join(root, "fix.js"));
+    const b = await run(root, loadConfig(root), "Fix fix.js", { ...HOOKS, kind: "fix", branch: true });
+    expect(b).toMatchObject({ status: "accepted", branch: `crew/${b.id}` });
+    expect(existsSync(join(root, "fix.js"))).toBe(false);
+  });
+
+  it("works in local mode, where the team is in no commit, and hands over only the code", async () => {
+    const root = tempDir();
+    put(root, "package.json", JSON.stringify({ name: "demo", private: true, scripts: { test: "node -e 0" } }));
+    git(root, "init", "-q");
+    git(root, "add", "-A");
+    git(root, "commit", "-qm", "project");
+    init(root, { local: true });
+    const cfg = loadConfig(root);
+    const planned = planAll(root, cfg);
+    applyChanges(root, planned, computeChanges(root, planned));
+    updateLocalExclude(root, cfg, planned);
+    const cli = fakeClis();
+    script([plan(brief("a"), brief("b")), { match: "## Brief a:", edit: true, write: { "src/a.js": "1\n" } }, { match: "## Brief b:", edit: true, write: { "src/b.js": "1\n" } }, accept, scribe]);
+    const r = await run(root, loadConfig(root), "Add a and b", { ...HOOKS, kind: "feature" });
+    expect(r).toMatchObject({ status: "accepted", applied: true });
+    expect([...r.files!].sort()).toEqual(["src/a.js", "src/b.js"]);
+    expect(r.uncommitted).toBeUndefined();
+    // Every worker had the team's files, in its own copy.
+    const workers = cli.history().filter((c) => c.rule?.startsWith("## Brief"));
+    expect(new Set(workers.map((c) => c.cwd)).size).toBe(2);
+    expect(workers.map((c) => c.seen.hooks)).toEqual(["local", "local"]);
+    expect(out(root, "status", "--porcelain").trim()).toBe("?? src/");
   });
 
   it("starts no work when the critic cannot run", async () => {
@@ -265,9 +323,10 @@ describe("agentcrew run", { timeout: 120_000 }, () => {
     const r = await run(root, loadConfig(root), "Fix it", HOOKS);
     expect(r.status).toBe("accepted");
     expect(cli.history().find((c) => c.rule === REVIEW)!.prompt).toContain("throwaway copy");
-    expect(out(root, "diff", "--name-only", "HEAD", r.branch!).trim().split("\n").sort()).toEqual(["[id].js", "a.js"]);
-    expect(out(root, "show", `${r.branch}:a.js`)).toBe("1\n");
-    expect(out(root, "show", `${r.branch}:[id].js`)).toBe("1\n");
+    expect([...r.files!].sort()).toEqual(["[id].js", "a.js"]);
+    expect(text(root, "a.js")).toBe("1\n");
+    expect(text(root, "[id].js")).toBe("1\n");
+    expect(existsSync(join(root, "probe.js"))).toBe(false);
   });
 
   it("answers a question without changing anything", async () => {
@@ -282,7 +341,7 @@ describe("agentcrew run", { timeout: 120_000 }, () => {
 
   it("hands over to the human after the allowed fix rounds, with the work on a WIP branch", async () => {
     const root = makeProject();
-    writeFileSync(join(root, "crew.config.yaml"), read(root, "crew.config.yaml").replace("fix_rounds: 2", "fix_rounds: 1"));
+    put(root, ".crew/config.yaml", read(root, ".crew/config.yaml").replace("fix_rounds: 2", "fix_rounds: 1"));
     git(root, "commit", "-qam", "one round");
     fakeClis();
     script([{ match: "## Brief fix:", edit: true, write: { "fix.js": "still wrong\n" } }, reject("fix.js"), scribe]);
@@ -305,8 +364,8 @@ describe("agentcrew run", { timeout: 120_000 }, () => {
 
   it("can run the whole graph in eval", async () => {
     const root = makeProject();
-    mkdirSync(join(root, "evals/golden"), { recursive: true });
-    writeFileSync(join(root, "evals/golden/fix.md"), "# Fix\n\n## Task\nFix fix.js.\n\n## Checklist\n1. fix.js is fixed\n");
+    mkdirSync(join(root, ".crew/evals/golden"), { recursive: true });
+    put(root, ".crew/evals/golden/fix.md", "# Fix\n\n## Task\nFix fix.js.\n\n## Checklist\n1. fix.js is fixed\n");
     git(root, "add", "-A");
     git(root, "commit", "-qm", "task");
     const cli = fakeClis();

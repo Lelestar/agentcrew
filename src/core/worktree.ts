@@ -1,6 +1,6 @@
 import { cpSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, join, relative, resolve } from "node:path";
 import { applyChanges, computeChanges, planAll } from "../generate/sync.js";
 import { type Config, findConfigFile, loadConfig } from "./config.js";
 import { git, repoPrefix } from "./git.js";
@@ -19,6 +19,8 @@ export interface TeamWorktree {
   baseCommit: string;
   /** Set by freezeWorktree: the team setup on top of base. Agents' work is the diff from here. */
   setupCommit?: string;
+  /** The team's files in the copy. In local mode git ignores them, yet the setup commit must hold them. */
+  teamPaths?: string[];
 }
 
 /** A team file (config, role, skill, lessons) with its full new content, relative to the project root. */
@@ -84,7 +86,7 @@ export function createTeamWorktree(
   if (!rev.ok) throw new Error(`git: unknown revision '${base}'`);
   const baseCommit = rev.out.trim();
   const prefix = repoPrefix(root);
-  if (prefix) throw new Error(`the project is in '${prefix}' of its git repository: 'run', 'eval', 'propose' and 'tune' need crew.config.yaml at the root of the repository.`);
+  if (prefix) throw new Error(`the project is in '${prefix}' of its git repository: 'run', 'eval', 'propose' and 'tune' need .crew/ at the root of the repository.`);
   const parent = mkdtempSync(join(tmpdir(), `agentcrew-${opts.purpose}-`));
   const dir = join(parent, basename(root) || "repo");
   const standalone = opts.purpose !== "run";
@@ -96,11 +98,18 @@ export function createTeamWorktree(
       if (!add.ok) throw new Error(`git worktree add failed: ${add.err}`);
     }
     // 1. Current team setup over the starting code.
-    const configFile = findConfigFile(root);
-    if (configFile) cpSync(configFile, join(dir, basename(configFile)));
+    // The team memory and the exam may live under .crew/ too: they are handled below, not copied.
+    const posixPath = (p: string) => p.replace(/\\/g, "/").replace(/\/+$/, "");
+    const skip = [STATE_DIR, cfg.memory.dir, cfg.eval.dir, cfg.eval.results_dir].map((p) => posixPath(join(root, p)));
+    const copy = (src: string) => !skip.some((p) => posixPath(src) === p || posixPath(src).startsWith(`${p}/`));
     if (existsSync(join(root, CREW_DIR))) {
       rmSync(join(dir, CREW_DIR), { recursive: true, force: true });
-      cpSync(join(root, CREW_DIR), join(dir, CREW_DIR), { recursive: true, filter: (src) => !src.replace(/\\/g, "/").includes(`/${STATE_DIR}`) });
+      cpSync(join(root, CREW_DIR), join(dir, CREW_DIR), { recursive: true, filter: copy });
+    }
+    const configFile = findConfigFile(root);
+    if (configFile) {
+      mkdirSync(dirname(join(dir, relative(root, configFile))), { recursive: true });
+      cpSync(configFile, join(dir, relative(root, configFile)));
     }
     const lessons = join(root, cfg.memory.dir, "lessons.md");
     mkdirSync(join(dir, cfg.memory.dir), { recursive: true });
@@ -119,6 +128,7 @@ export function createTeamWorktree(
     delete wcfg.hooks.command_windows;
     const planned = planAll(dir, wcfg);
     applyChanges(dir, planned, computeChanges(dir, planned, { force: true }));
+    wt.teamPaths = [CREW_DIR, ...planned.map((f) => f.path)];
     return wt;
   } catch (e) {
     removeTeamWorktree(root, wt);
@@ -132,6 +142,9 @@ export function createTeamWorktree(
  */
 export function freezeWorktree(wt: TeamWorktree): string {
   git(wt.dir, ["add", "-A"]);
+  // Parallel workers start from this commit: it must hold the team even when .git/info/exclude hides it.
+  const team = (wt.teamPaths ?? []).filter((p) => existsSync(join(wt.dir, p)));
+  if (team.length) git(wt.dir, ["add", "--force", "--", ...team, `:(exclude)${STATE_DIR}`]);
   const commit = git(wt.dir, [...AGENTCREW_IDENTITY, "commit", "-q", "--no-verify", "--allow-empty", "-m", "agentcrew: team setup"]);
   if (!commit.ok) throw new Error(`git commit in the worktree failed: ${commit.err}`);
   wt.setupCommit = git(wt.dir, ["rev-parse", "HEAD"]).out.trim();

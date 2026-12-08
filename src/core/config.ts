@@ -6,7 +6,9 @@ import { z } from "zod";
 export const HARNESS_IDS = ["claude-code", "codex"] as const;
 export type HarnessId = (typeof HARNESS_IDS)[number];
 
-export const CONFIG_FILES = ["crew.config.yaml", "crew.config.yml", "crew.config.json"] as const;
+/** Where the config lives. The files at the project root are the layout before 0.13, still read. */
+export const CONFIG_FILES = [".crew/config.yaml", ".crew/config.yml", ".crew/config.json", "crew.config.yaml", "crew.config.yml", "crew.config.json"] as const;
+export const CONFIG_FILE = ".crew/config.yaml";
 
 /** How agents are told to call agentcrew. Hooks take a faster way to the same program, see LAUNCHER. */
 export const DEFAULT_HOOK_COMMAND = "npx --no-install agentcrew";
@@ -85,6 +87,10 @@ export const ConfigSchema = z
     version: z.literal(1),
     harnesses: z.array(HarnessIdSchema).min(1).default(["claude-code", "codex"]).describe("Harnesses to generate native config for."),
     lead_harness: HarnessIdSchema.default("claude-code").describe("Harness where the lead (main session) usually runs."),
+    local: z
+      .boolean()
+      .default(false)
+      .describe("Keep agentcrew out of git: its files are listed in .git/info/exclude, and files the project already commits are left alone (CLAUDE.local.md, .claude/settings.local.json, AGENTS.override.md)."),
     models: z.record(z.string(), ModelAliasSchema).default(DEFAULT_MODELS).describe("Model aliases → real models per harness."),
     roles: z.record(z.string().regex(/^[a-z][a-z0-9-]*$/, "role names: lowercase letters, digits, dashes"), RoleSchema).default(DEFAULT_ROLES as never),
     proof: z.array(ProofCommandSchema).default([]).describe("Commands that prove the work is done. Run by the Stop hook."),
@@ -141,7 +147,7 @@ export const ConfigSchema = z
       .prefault({}),
     memory: z
       .object({
-        dir: z.string().default("team"),
+        dir: z.string().default(".crew/team"),
         max_active_lessons: z.number().int().positive().default(40),
         max_new_per_run: z.number().int().positive().default(5),
         retire_after_days: z.number().int().positive().default(30),
@@ -195,8 +201,8 @@ export const ConfigSchema = z
       .prefault({}),
     eval: z
       .object({
-        dir: z.string().default("evals/golden").describe("Folder of the golden tasks (one markdown file each; README.md and files starting with _ are skipped)."),
-        results_dir: z.string().default("evals/results").describe("Where `agentcrew eval` writes one JSON report per run."),
+        dir: z.string().default(".crew/evals/golden").describe("Folder of the golden tasks (one markdown file each; README.md and files starting with _ are skipped)."),
+        results_dir: z.string().default(".crew/evals/results").describe("Where `agentcrew eval` writes one JSON report per run."),
         timeout_min: z.number().positive().default(30).describe("Time limit for the team on one task."),
         parallel: z.number().int().positive().default(1).describe("Golden tasks run at the same time. Faster, but their proof commands must be able to run side by side (ports, databases)."),
       })
@@ -240,7 +246,7 @@ export const ConfigSchema = z
       .object({
         protected_paths: z
           .array(z.string())
-          .default(["evals/**", "team/scoreboard.md", "team/runs/**", "team/proposals/**", ".env*"])
+          .default([".crew/evals/**", ".crew/team/scoreboard.md", ".crew/team/runs/**", ".crew/team/proposals/**", ".env*"])
           .describe("Globs agents may not edit (enforced on edit tools; best effort)."),
         blocked_commands: z
           .array(z.string())
@@ -293,7 +299,7 @@ export function findConfigFile(root: string): string | undefined {
 
 export function loadConfig(root: string): Config {
   const file = findConfigFile(root);
-  if (!file) throw new ConfigError(`No crew.config.yaml found in ${root}. Run 'agentcrew init'.`);
+  if (!file) throw new ConfigError(`No ${CONFIG_FILE} found in ${root}. Run 'agentcrew init'.`);
   const text = readFileSync(file, "utf8");
   let raw: unknown;
   try {

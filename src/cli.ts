@@ -15,10 +15,10 @@ import { formatRun, run } from "./commands/run.js";
 import { formatHistory, revert } from "./commands/revert.js";
 import { applyKept, formatPropose, formatTune, propose, rejectProposal, scheduleHint, tune } from "./commands/tune.js";
 import { weekly } from "./commands/weekly.js";
-import { ConfigError, loadConfig } from "./core/config.js";
+import { CONFIG_FILE, ConfigError, loadConfig } from "./core/config.js";
 import { findProjectRoot } from "./core/fsutil.js";
 import { loadGoldenTasks } from "./core/golden.js";
-import { applyChanges, computeChanges, planAll } from "./generate/sync.js";
+import { applyChanges, computeChanges, planAll, updateLocalExclude } from "./generate/sync.js";
 import { readStdin, runHook } from "./hooks/run.js";
 
 const VERSION = (JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), "..", "package.json"), "utf8")) as { version: string }).version;
@@ -29,17 +29,20 @@ Day to day you work in Claude Code or Codex: write as usual, /team <task> for th
 end of a session (Codex: $team, $learn). Guide: docs/usage.md. The commands:
 
 Install
-  agentcrew init                 Scaffold crew.config.yaml, .crew/, team/ and evals/ (never overwrites)
+  agentcrew init [--local]       Create .crew/config.yaml (never overwrites; moves a project of an earlier version into
+                                 .crew/). --local: keep agentcrew out of git, nothing to commit
   agentcrew sync [--check] [--force]
                                  Generate native files for each harness (--check: exit 1 if out of date;
                                  --force: also replace files of yours that are in the way)
   agentcrew doctor [--proof]     Check the environment and the generated files (--proof: also run each proof once)
 
 Work (usually started for you from the chat)
-  agentcrew run "<task>" | --file <task.md> [--harness <harness>] [--kind question|fix|feature] [--plan] [--keep]
+  agentcrew run "<task>" | --file <task.md> [--harness <harness>] [--kind question|fix|feature] [--plan] [--branch] [--keep]
                                  The whole team on one task (/team): router, lead's briefs, workers in parallel
-                                 worktrees, cross-model critic and fix rounds, scribe. The result is a new
-                                 branch for you to review and merge (exit 0 accepted, 1 over to you, 2 error)
+                                 worktrees, cross-model critic and fix rounds, scribe. It starts from your files as
+                                 they are, uncommitted changes included. Accepted work lands in your files, not
+                                 committed; otherwise, or with --branch, on a branch crew/<run>
+                                 (exit 0 accepted, 1 over to you, 2 error)
   agentcrew review [--task "<request>" | --file <brief.md>] [--via <harness>] [--base <ref>] [--skip-proof] [--json]
                                  Cross-model review of the uncommitted changes: runs the proofs, then asks
                                  the other provider for ACCEPT or REJECT (exit 0 / 1; 2 = could not review).
@@ -62,7 +65,7 @@ Measure and improve (weekly)
                                  team, the other provider grades the checklist, a row goes to the scoreboard
   agentcrew propose [--via <harness>] [--force] [--print-schedule] | --reject [<proposal>]
                                  Weekly tuning, step 1: one proposed change to the team, from the scoreboard,
-                                 exams, reviews and runs, written to team/proposals/ and not applied.
+                                 exams, reviews and runs, written to .crew/team/proposals/ and not applied.
                                  Read it, then test it with 'tune' or turn it down with --reject
   agentcrew tune [<proposal>] [--harness <harness>] [--runner] [--repeat <n>] [--no-apply] [--apply]
                                  Weekly tuning, step 2: A/B exam, current team vs the proposal. Kept only if
@@ -84,7 +87,7 @@ Options:
 
 function projectRoot(cwd: string): string {
   const root = findProjectRoot(cwd);
-  if (!root) throw new ConfigError(`No crew.config.yaml found in ${cwd} or its parents. Run 'agentcrew init' first.`);
+  if (!root) throw new ConfigError(`No ${CONFIG_FILE} found in ${cwd} or its parents. Run 'agentcrew init' first.`);
   return root;
 }
 
@@ -101,6 +104,8 @@ async function main(argv: string[]): Promise<number> {
     allowPositionals: true,
     options: {
       cwd: { type: "string", short: "C" },
+      local: { type: "boolean" },
+      branch: { type: "boolean" },
       check: { type: "boolean" },
       proof: { type: "boolean" },
       harness: { type: "string" },
@@ -143,11 +148,15 @@ async function main(argv: string[]): Promise<number> {
 
   switch (command) {
     case "init": {
-      const r = init(cwd);
+      const r = init(cwd, { local: values.local });
+      for (const f of r.moved) console.log(`  > ${f}`);
+      for (const f of r.removed) console.log(`  - ${f}`);
       for (const f of r.created) console.log(`  + ${f}`);
       for (const f of r.skipped) console.log(`  = ${f} (exists, kept)`);
-      console.log(r.proof.length ? `\nDetected proof commands: ${r.proof.join(", ")}` : "\nNo proof commands detected: add them under `proof:` in crew.config.yaml.");
-      console.log("Next: review crew.config.yaml and .crew/roles/, then run 'agentcrew sync'.");
+      for (const n of r.notes) console.log(`Note: ${n}`);
+      if (r.moved.length) console.log("\nMoved to the layout of agentcrew 0.13: the team lives in .crew/. Built-in roles and skills you had not edited now come from agentcrew.");
+      console.log(r.proof.length ? `\nDetected proof commands: ${r.proof.join(", ")}` : `\nNo proof commands detected: add them under \`proof:\` in ${CONFIG_FILE}.`);
+      console.log(`Next: check ${CONFIG_FILE}, then run 'agentcrew sync'.`);
       return 0;
     }
     case "sync": {
@@ -171,15 +180,17 @@ async function main(argv: string[]): Promise<number> {
         return pending.length || conflicts ? 1 : 0;
       }
       applyChanges(root, planned, changes);
+      const seen = updateLocalExclude(root, cfg, planned);
       if (pending.length) console.log(`\nSynced ${pending.length} file(s) for ${cfg.harnesses.join(", ")}.`);
       else if (!conflicts) console.log("Already up to date.");
+      if (cfg.local) console.log(`Local mode: agentcrew's files are listed in .git/info/exclude, out of git.${seen.length ? ` The project commits ${seen.join(", ")}: changes to it still show in git status.` : ""}`);
       if (conflicts) console.log(`\n${inTheWay}`);
       return conflicts ? 1 : 0;
     }
     case "doctor": {
       const root = findProjectRoot(cwd) ?? cwd;
       const checks = doctor(root);
-      if (values.proof && !checks.some((c) => c.label === "crew.config")) checks.push(...(await checkProofs(root, loadConfig(root))));
+      if (values.proof && !checks.some((c) => c.label === "config")) checks.push(...(await checkProofs(root, loadConfig(root))));
       const icon = { ok: "✔", warn: "!", fail: "✘" } as const;
       for (const c of checks) console.log(`${icon[c.status]} ${c.label}${c.detail ? `\n    ${c.detail}` : ""}`);
       return checks.some((c) => c.status === "fail") ? 1 : 0;
@@ -255,7 +266,7 @@ async function main(argv: string[]): Promise<number> {
       const root = projectRoot(cwd);
       const cfg = loadConfig(root);
       const task = values.file ? readFileSync(resolve(cwd, values.file), "utf8") : rest.join(" ");
-      const r = await run(root, cfg, task, { harness: values.harness, kind: values.kind, planOnly: values.plan, keep: values.keep, onProgress: (l) => console.error(l) });
+      const r = await run(root, cfg, task, { harness: values.harness, kind: values.kind, planOnly: values.plan, keep: values.keep, branch: values.branch, onProgress: (l) => console.error(l) });
       console.log(values.json ? JSON.stringify(r, null, 2) : `\n${formatRun(r, cfg)}`);
       return { answered: 0, planned: 0, accepted: 0, "needs-human": 1, budget: 1, "no-changes": 1, error: 2 }[r.status];
     }

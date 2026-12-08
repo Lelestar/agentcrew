@@ -13,7 +13,7 @@ agentcrew review --json              # machine-readable report
 
 1. It runs the proof commands. A red proof is a REJECT, and no model is called.
 2. It sends the diff, the request if you gave one, the critic prompt and the active lessons to the reviewer CLI, headless and read-only (`claude -p` or `codex exec -s read-only`).
-3. It prints ACCEPT or REJECT, with numbered fixes (`file:line`) and a LESSON on REJECT, and appends the verdict to `team/reviews.jsonl`.
+3. It prints ACCEPT or REJECT, with numbered fixes (`file:line`) and a LESSON on REJECT, and appends the verdict to `.crew/team/reviews.jsonl`.
 
 After a REJECT, the next review of the same change gets the previous points, so the critic first checks they are fixed instead of starting over.
 
@@ -29,7 +29,7 @@ Type `/learn` in Claude Code, or `$learn` in Codex, at the end of a session. The
 - what you corrected in the conversation (once is enough);
 - the commands that keep failing, and the critic's remarks, since the last time.
 
-It proposes a few lessons and waits. Only the ones you accept are written to `team/lessons.md`, and `agentcrew revert` undoes them. Entries you turned down are not proposed again.
+It proposes a few lessons and waits. Only the ones you accept are written to `.crew/team/lessons.md`, and `agentcrew revert` undoes them. Entries you turned down are not proposed again.
 
 You do not have to remember it. After a task where you corrected the agent, it ends with a one-line reminder, because corrections are lost with the conversation. At the start of a session, a reminder appears if there are critic remarks or errors seen at least twice. If you ignore it, nothing is written.
 
@@ -42,9 +42,9 @@ agentcrew close              # since the last close (default: the last 7 days)
 agentcrew close --dry-run    # show the result, write nothing
 ```
 
-It reads the failed commands and reviewer lessons since the last close. With a later `--since`, the entries it skips stay for the next close. It asks the scribe role for at most `memory.max_new_per_run` new lessons, for mistakes made at least twice in the last 30 days, and to retire duplicates. Then it writes `team/lessons.md` and a `team/changelog.md` line with the command to revert.
+It reads the failed commands and reviewer lessons since the last close. With a later `--since`, the entries it skips stay for the next close. It asks the scribe role for at most `memory.max_new_per_run` new lessons, for mistakes made at least twice in the last 30 days, and to retire duplicates. Then it writes `.crew/team/lessons.md` and a `.crew/team/changelog.md` line with the command to revert.
 
-Lessons apply to the next sessions straight away, but nothing is committed: check `git diff team/` and revert what you do not want.
+Lessons apply to the next sessions straight away, but nothing is committed: check `git diff .crew/team/` and revert what you do not want.
 
 ```sh
 agentcrew revert                         # the latest changes to the team

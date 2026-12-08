@@ -75,7 +75,7 @@ export function onPreTool(ctx: HookContext, ev: Extract<HookEvent, { kind: "pre-
     for (const p of ev.action.paths) {
       const rel = toPosixRelative(ctx.root, resolve(ev.cwd, p)); // a Codex patch names files from the folder it runs in
       const hit = protectedBy(rel, g.protected_paths);
-      if (hit) return { deny: `agentcrew guardrail: '${rel}' is protected (matches '${hit}' in crew.config guardrails.protected_paths). Do not edit it; ask the human if it really must change.` };
+      if (hit) return { deny: `agentcrew guardrail: '${rel}' is protected (matches '${hit}' in .crew/config.yaml guardrails.protected_paths). Do not edit it; ask the human if it really must change.` };
     }
   } else if (ev.action.type === "command") {
     const hit = matchBlockedCommand(ev.action.command, g.blocked_commands);

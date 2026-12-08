@@ -2,16 +2,16 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync
 import { basename, dirname, join } from "node:path";
 import { parse as parseYaml } from "yaml";
 import { z } from "zod";
-import { type Config, ConfigError, findConfigFile, HARNESS_IDS, type HarnessId, loadConfig, parseConfig, resolveRoleHarness } from "../core/config.js";
+import { type Config, CONFIG_FILE, ConfigError, findConfigFile, HARNESS_IDS, type HarnessId, loadConfig, parseConfig, resolveRoleHarness } from "../core/config.js";
 import { loadGoldenTasks } from "../core/golden.js";
-import { readText } from "../core/fsutil.js";
+import { readText, toPosixRelative } from "../core/fsutil.js";
 import type { Usage } from "../adapters/types.js";
 import { git, mergeText, requireGitRepo } from "../core/git.js";
 import { roleModel, runHeadless, selfCommand } from "../core/headless.js";
 import { appendChangelog, changelogPath, editLessons, type FailureEntry, failuresPath, type Lesson, parseLessons, readJsonl, type ReviewEntry, reviewsPath } from "../core/memory.js";
-import { CREW_DIR, loadTeam } from "../core/roles.js";
+import { CREW_DIR, DEFAULTS_DIR, loadTeam, roleFile, skillDirs } from "../core/roles.js";
 import { createTeamWorktree, removeTeamWorktree, type TeamFile } from "../core/worktree.js";
-import { applyChanges, computeChanges, planAll } from "../generate/sync.js";
+import { applyChanges, computeChanges, planAll, updateLocalExclude } from "../generate/sync.js";
 import { addScoreboardRow, type EvalRun, isoWeek, runEval, summarize, type TaskResult } from "./eval.js";
 import type { RunReport } from "./run.js";
 
@@ -107,6 +107,14 @@ const onDisk = (root: string, path: string): string | null => {
   const text = readText(join(root, path));
   return text === undefined ? null : lf(text);
 };
+/** A team file as the team sees it: the project's copy, else agentcrew's own role or skill of that name. */
+const teamText = (root: string, path: string): string | null => {
+  const own = onDisk(root, path);
+  if (own !== null) return own;
+  const m = /^\.crew\/(roles|skills)\/(.+)$/.exec(path);
+  const builtin = m ? readText(join(DEFAULTS_DIR, m[1]!, m[2]!)) : undefined;
+  return builtin === undefined ? null : lf(builtin);
+};
 const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n)}…` : s);
 const tail = <T>(xs: T[], n: number) => xs.slice(Math.max(0, xs.length - n));
 
@@ -131,7 +139,7 @@ export function listProposals(root: string, cfg: Config): Proposal[] {
 
 function configRel(root: string): string {
   const f = findConfigFile(root);
-  return f ? basename(f) : "crew.config.yaml";
+  return f ? toPosixRelative(root, f) : CONFIG_FILE;
 }
 
 /** Team files a proposal may change: the config, role prompts, skills, active lessons. Never the exam. */
@@ -308,14 +316,16 @@ export function proposePrompt(rolePrompt: string, ctx: { evidence: string; teamF
 function teamFiles(root: string, cfg: Config): { files: TeamFile[]; skills: string[] } {
   const files: TeamFile[] = [];
   const conf = findConfigFile(root);
-  if (conf) files.push({ path: basename(conf), content: readFileSync(conf, "utf8") });
-  const rolesDir = join(root, CREW_DIR, "roles");
-  if (existsSync(rolesDir)) for (const f of readdirSync(rolesDir).filter((x) => x.endsWith(".md")).sort()) files.push({ path: `${CREW_DIR}/roles/${f}`, content: readFileSync(join(rolesDir, f), "utf8") });
+  if (conf) files.push({ path: toPosixRelative(root, conf), content: readFileSync(conf, "utf8") });
+  // agentcrew's own prompts too: a proposal that changes one writes the project's copy under .crew/.
+  for (const name of Object.keys(cfg.roles).sort()) {
+    const f = roleFile(root, name);
+    if (f) files.push({ path: `${CREW_DIR}/roles/${name}.md`, content: readFileSync(f.path, "utf8") });
+  }
   const lessons = join(root, cfg.memory.dir, "lessons.md");
   if (existsSync(lessons)) files.push({ path: `${cfg.memory.dir}/lessons.md`, content: readFileSync(lessons, "utf8") });
-  const skillsDir = join(root, CREW_DIR, "skills");
-  const skills = existsSync(skillsDir) ? readdirSync(skillsDir).filter((d) => existsSync(join(skillsDir, d, "SKILL.md"))).map((d) => `${CREW_DIR}/skills/${d}/SKILL.md`) : [];
-  return { files, skills };
+  for (const [name, dir] of skillDirs(root)) files.push({ path: `${CREW_DIR}/skills/${name}/SKILL.md`, content: readFileSync(join(dir, "SKILL.md"), "utf8") });
+  return { files, skills: [] };
 }
 
 export interface ProposeOptions {
@@ -335,7 +345,7 @@ export async function propose(root: string, cfg: Config, opts: ProposeOptions = 
   requireGitRepo(root, "agentcrew propose");
   const now = opts.now ?? new Date();
   const t = cfg.loops.tuning;
-  if (!cfg.roles[t.role]?.enabled) throw new ConfigError(`loops.tuning.role is '${t.role}' but crew.config.yaml has no enabled role with that name.`);
+  if (!cfg.roles[t.role]?.enabled) throw new ConfigError(`loops.tuning.role is '${t.role}' but the config has no enabled role with that name.`);
 
   // One change at a time: test the pending proposal first, and let a kept one settle.
   if (!opts.force) {
@@ -362,7 +372,7 @@ export async function propose(root: string, cfg: Config, opts: ProposeOptions = 
 
   const a = out.value;
   const files = a.files.map((f) => ({ path: f.path.replace(/\\/g, "/").replace(/^\.\//, ""), content: f.content.endsWith("\n") ? f.content : `${f.content}\n` }));
-  const changed = files.filter((f) => (readText(join(root, f.path)) ?? "").replace(/\r\n/g, "\n") !== f.content.replace(/\r\n/g, "\n"));
+  const changed = files.filter((f) => (teamText(root, f.path) ?? "") !== f.content.replace(/\r\n/g, "\n"));
   if (!changed.length) return { status: "nothing", message: `No change proposed: ${a.problem}` };
   const problems = checkProposal(root, cfg, changed);
   if (problems.length) return { status: "error", message: `The proposal was refused:\n${problems.map((p) => `- ${p}`).join("\n")}` };
@@ -381,7 +391,7 @@ export async function propose(root: string, cfg: Config, opts: ProposeOptions = 
     ...(a.role ? { role: a.role } : {}),
     ...(a.tasks.length ? { tasks: a.tasks } : {}),
     files: changed,
-    original: Object.fromEntries(changed.map((f) => [f.path, onDisk(root, f.path)])),
+    original: Object.fromEntries(changed.map((f) => [f.path, teamText(root, f.path)])),
     proposer: { harness, ...(model ? { model } : {}) },
     status: "pending",
   };
@@ -408,7 +418,7 @@ export function saveProposal(root: string, cfg: Config, p: Proposal): void {
 }
 
 function fileDiff(root: string, f: TeamFile, original?: string | null): string {
-  const a = (original === undefined ? (onDisk(root, f.path) ?? "") : (original ?? "")).split("\n");
+  const a = (original === undefined ? (teamText(root, f.path) ?? "") : (original ?? "")).split("\n");
   const b = f.content.replace(/\r\n/g, "\n").split("\n");
   // Small line diff (team files are short): common prefix and suffix, the middle as -/+.
   let s = 0;
@@ -598,10 +608,10 @@ export function decide(
 
 /** The proposal on top of the team files as they are now. Throws when both changed the same lines. */
 function rebaseFiles(root: string, cfg: Config, p: Proposal): void {
-  const original = p.original ?? Object.fromEntries(p.files.map((f) => [f.path, onDisk(root, f.path)])); // written by 0.5
+  const original = p.original ?? Object.fromEntries(p.files.map((f) => [f.path, teamText(root, f.path)])); // written by 0.5
   const clash: string[] = [];
   const files = p.files.map((f) => {
-    const [now, was] = [onDisk(root, f.path), original[f.path] ?? null];
+    const [now, was] = [teamText(root, f.path), original[f.path] ?? null];
     if (now === was) return f;
     const merged = mergeFile(cfg, f.path, now, was, f.content);
     if (typeof merged !== "string") clash.push(f.path);
@@ -611,7 +621,7 @@ function rebaseFiles(root: string, cfg: Config, p: Proposal): void {
     throw new ConfigError(`${clash.join(", ")} changed since proposal ${p.id} was written, in the same place. Turn it down with 'agentcrew propose --reject' and write a new one.`);
   }
   p.files = files;
-  p.original = Object.fromEntries(files.map((f) => [f.path, onDisk(root, f.path)]));
+  p.original = Object.fromEntries(files.map((f) => [f.path, teamText(root, f.path)]));
 }
 
 /** What `next` changed from `base`, on top of `current`. null = the file does not exist; undefined = conflict. */
@@ -704,8 +714,10 @@ export async function tune(root: string, cfg: Config, opts: TuneOptions = {}): P
 }
 
 function resync(root: string): void {
-  const planned = planAll(root, loadConfig(root));
+  const cfg = loadConfig(root);
+  const planned = planAll(root, cfg);
   applyChanges(root, planned, computeChanges(root, planned));
+  updateLocalExclude(root, cfg, planned);
 }
 
 /**

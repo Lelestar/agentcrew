@@ -1,6 +1,7 @@
-# yaml-language-server: $schema=./node_modules/agentcrew/schema.json
+# yaml-language-server: $schema=../node_modules/agentcrew/schema.json
 # agentcrew — your agent team, defined once. Run `agentcrew sync` after editing.
 version: 1
+{{local}}
 
 # Harnesses to generate native config for (Claude Code: .claude/, Codex: .codex/ + .agents/).
 harnesses: [claude-code, codex]
@@ -13,7 +14,7 @@ models:
   mid:    { claude-code: sonnet, effort: medium }
   cheap:  { claude-code: haiku, effort: low }
 
-# Roles. Prompts live in .crew/roles/<name>.md.
+# Roles. Prompts are built in; to change one, put your own in .crew/roles/<name>.md.
 #   access:  edit | readonly | memory-only
 #   harness: same | other (a different provider than the one that did the work) | claude-code | codex
 roles:
@@ -36,8 +37,7 @@ hooks:
   verify_before_stop: { enabled: true, max_attempts: 3, timeout_s: 300 }
   guardrails: { enabled: true }
 
-memory:
-  dir: team
+memory:   # team memory in .crew/team/
   max_active_lessons: 40
   max_new_per_run: 5
 
@@ -51,15 +51,15 @@ loops:
 headless:
   setup: {{setup}}   # run in each fresh worktree before an agent starts (install dependencies)
 
-# `agentcrew run "<task>"`: router, lead's briefs, workers in parallel, critic, scribe; the result is a new branch.
+# /team <task> or `agentcrew run "<task>"`: router, lead's briefs, workers in parallel, critic, scribe.
 run:
   timeout_min: 60
 
-# Golden-task exam (`agentcrew eval`).
+# Golden-task exam (`agentcrew eval`), tasks in .crew/evals/golden/.
 eval:
   timeout_min: 30
 
 guardrails:
-  protected_paths: ["evals/**", "team/scoreboard.md", "team/runs/**", "team/proposals/**", ".env*"]
+  protected_paths: [".crew/evals/**", ".crew/team/scoreboard.md", ".crew/team/runs/**", ".crew/team/proposals/**", ".env*"]
   blocked_commands: ["git push", "npm publish"]
   never: ["delete or skip tests", "loosen assertions to make tests pass", "deploy"]

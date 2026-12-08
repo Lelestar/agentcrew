@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, vi } from "vitest";
 import { init } from "../src/commands/init.js";
@@ -12,7 +12,7 @@ export interface FakeCall {
   args: string[];
   nested: string | null;
   cwd: string;
-  seen: { evals: boolean; lessons: string | null };
+  seen: { evals: boolean; hooks: "local" | "shared" | null; lessons: string | null };
 }
 
 /**
@@ -38,7 +38,7 @@ export function fakeClis() {
     call: (k: string) => JSON.parse(read(`${k}-call.json`)) as FakeCall,
     prompt: (k: string) => read(`${k}-prompt.txt`),
     /** Every call in order, with the FAKE_SCRIPT rule that answered it. */
-    history: (): { key: string; rule: string | null; cwd: string; prompt: string }[] =>
+    history: (): { key: string; rule: string | null; cwd: string; prompt: string; seen: FakeCall["seen"] }[] =>
       existsSync(join(log, "calls.jsonl")) ? read("calls.jsonl").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l)) : [],
   };
 }
@@ -102,4 +102,10 @@ export function sync(root: string) {
   const changes = computeChanges(root, planned);
   applyChanges(root, planned, changes);
   return changes;
+}
+
+/** Writes a project file, creating its folders: agentcrew creates the team memory only on first use. */
+export function put(root: string, rel: string, content: string | Uint8Array): void {
+  mkdirSync(dirname(join(root, rel)), { recursive: true });
+  writeFileSync(join(root, rel), content);
 }

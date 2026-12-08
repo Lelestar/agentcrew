@@ -1,10 +1,10 @@
 ---
 name: write-golden-task
-description: Turn a real past task into a golden task for evals/golden. Use when the user wants to add an eval or exam task for the agent team.
+description: Turn a real past task into a golden task for {{golden_dir}}. Use when the user wants to add an eval or exam task for the agent team.
 ---
 # Golden task
 
-Draft `evals/golden/<kebab-name>.md` from a real task this project actually had. Shape:
+Draft `{{golden_dir}}/<kebab-name>.md` from a real task this project actually had. Shape:
 
 ```
 ---
@@ -27,5 +27,5 @@ base: <commit just before the real change was made>
 - Items must be verifiable by the grader without guessing. Never write the solution in the file.
 - The agent never sees the checklist: put everything it needs to know in Task and Context.
 
-Golden tasks are protected: agents cannot edit `evals/` (guardrail), so show the draft to the human and let them save it.
+Golden tasks are protected: agents cannot edit `{{golden_dir}}/` (guardrail), so show the draft to the human and let them save it.
 Check it with `agentcrew eval --list`.

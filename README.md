@@ -11,29 +11,31 @@ You describe roles, models and proof commands in one config file. agentcrew writ
 - **Guardrails and proofs.** Agents cannot edit protected paths, and cannot say "done" while your tests are red.
 - **Cross-model review.** Codex reviews Claude's work and Claude reviews Codex's.
 - **Team memory.** Failed commands and reviewer feedback become short lessons, loaded into every new session.
-- **Team runner.** One command runs the whole graph: a router, a lead that writes briefs, workers in parallel, the cross-model critic, and a scribe. The result lands on a branch for you to merge.
+- **Team runner.** One command runs the whole graph: a router, a lead that writes briefs, workers in parallel, the cross-model critic, and a scribe. It starts from your files as they are, and accepted work lands in them, for you to review and commit.
 - **Exam.** Golden tasks from your project score the team over time, so you can tell whether a change made it better.
 - **Weekly tuning.** The team proposes one change to itself. It is kept only if the exam score goes up at a similar cost.
 
 ## Using it
 
-You need Node 22+, git, and the Claude Code and Codex CLIs, both logged in. With only one of them, set `harnesses` and `lead_harness` in `crew.config.yaml`.
+You need Node 22+, git, and the Claude Code and Codex CLIs, both logged in. With only one of them, set `harnesses` and `lead_harness` in `.crew/config.yaml`.
 
 ```
 Once: install
   npm i -D github:Lelestar/agentcrew   not on npm yet
-  npx agentcrew init                  then check the proof commands in crew.config.yaml
+  npx agentcrew init                  then check the proof commands in .crew/config.yaml
   npx agentcrew sync                  then in Codex: /hooks to approve the hooks. Commit the files.
 
 Every day: in Claude Code or Codex
   your request, as usual              questions, fixes, small tasks
-  /team <task>                        a feature: the whole team, every step enforced, result on a branch
+  /team <task>                        a feature: the whole team, every step enforced, result in your files
   /learn                              end of session: keep what you corrected (Codex: $team, $learn)
 
 Every week, once you have golden tasks
   agentcrew weekly                    is the team getting better?
   agentcrew propose, agentcrew tune   one change to the team, kept only if the exam says it helps
 ```
+
+Everything agentcrew adds lives in `.crew/` and in the folders Claude Code and Codex read (`.claude/`, `.codex/`, `.agents/`, `AGENTS.md`). To try it on a project without committing anything, install it globally and run `agentcrew init --local`.
 
 The [usage guide](docs/usage.md) explains each moment.
 
@@ -42,7 +44,7 @@ The [usage guide](docs/usage.md) explains each moment.
 - [Using agentcrew](docs/usage.md): install, every day, every week.
 - [How it works](docs/how-it-works.md): files you edit, files generated, hooks, team memory.
 - [Configuration](docs/configuration.md): models, roles, proofs, hooks, guardrails.
-- [Team runner](docs/run.md): `run`, the graph, budgets, the result branch.
+- [Team runner](docs/run.md): `/team` and `run`, the graph, budgets, where the result goes.
 - [Review and lessons](docs/review-and-lessons.md): `review`, `close`, `lessons`.
 - [Golden-task exam](docs/eval.md): writing tasks, `eval`, the scoreboard and what its costs mean.
 - [Weekly tuning](docs/tuning.md): `propose`, `tune`, the keep rule, scheduling.
@@ -50,7 +52,7 @@ The [usage guide](docs/usage.md) explains each moment.
 
 ## Status
 
-Early (0.12): every layer and loop of the method is in place, tested on Windows with Claude Code and the Codex CLI. See the [changelog](CHANGELOG.md).
+Early (0.13): every layer and loop of the method is in place, tested on Windows with Claude Code and the Codex CLI. See the [changelog](CHANGELOG.md).
 
 ## Credits
 

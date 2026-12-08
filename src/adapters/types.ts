@@ -10,6 +10,16 @@ export interface PlannedFile {
   ownership: "owned" | "merged";
 }
 
+/** Where the instruction files go: in local mode, files the project already commits are left alone. */
+export interface Layout {
+  /** The team contract for Codex: AGENTS.md, or AGENTS.override.md (a copy of the project's, plus ours). */
+  agents: string;
+  /** The file Claude Code reads that imports the contract: .claude/CLAUDE.md, or CLAUDE.local.md. */
+  claude: string;
+  /** Claude Code's hooks: .claude/settings.json, or .claude/settings.local.json in local mode. */
+  claudeSettings: string;
+}
+
 export interface HookOutput {
   stdout: string;
   exitCode: number;
@@ -19,7 +29,7 @@ export interface HarnessAdapter {
   id: HarnessId;
   displayName: string;
   /** Files to generate. `read` returns the current content of a project file (for merges). */
-  plan(ir: TeamIR, cfg: Config, read: (path: string) => string | undefined): PlannedFile[];
+  plan(ir: TeamIR, cfg: Config, read: (path: string) => string | undefined, layout: Layout): PlannedFile[];
   parseHook(hook: HookName, input: Record<string, unknown>, fallbackCwd: string): HookEvent;
   formatHook(hook: HookName, result: HookResult): HookOutput;
   /**

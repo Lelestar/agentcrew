@@ -7,7 +7,7 @@ import { detectSetup, init } from "../src/commands/init.js";
 import { loadConfig } from "../src/core/config.js";
 import { parseGoldenTask } from "../src/core/golden.js";
 import { createTeamWorktree, removeTeamWorktree } from "../src/core/worktree.js";
-import { answer, cleanHarnessEnv, fakeClis, git, makeProject, tempDir } from "./helpers.js";
+import { answer, cleanHarnessEnv, fakeClis, git, makeProject, tempDir, put } from "./helpers.js";
 
 const read = (root: string, p: string) => readFileSync(join(root, p), "utf8");
 
@@ -32,7 +32,7 @@ afterEach(() => vi.unstubAllEnvs());
 
 describe("golden tasks", () => {
   it("parses frontmatter, sections and the numbered checklist, and keeps the checklist out of the prompt", () => {
-    const t = parseGoldenTask("add-work", "evals/golden/add-work.md", TASK);
+    const t = parseGoldenTask("add-work", ".crew/evals/golden/add-work.md", TASK);
     expect(t).toMatchObject({ title: "Add a work flag", checklist: ["work.js exports `work`", "A test covers it"], timeoutMin: 5, problems: [] });
     expect(t.prompt).toContain("## Task\nExport a `work` constant");
     expect(t.prompt).toContain("## Out of scope\nDo not touch math.");
@@ -81,9 +81,9 @@ describe("scoreboard helpers", () => {
 describe("init", () => {
   it("guesses the dependency install for eval worktrees", () => {
     const root = tempDir();
-    writeFileSync(join(root, "package.json"), "{}");
+    put(root, "package.json", "{}");
     expect(detectSetup(root)).toEqual(["npm install"]);
-    writeFileSync(join(root, "package-lock.json"), "{}");
+    put(root, "package-lock.json", "{}");
     expect(detectSetup(root)).toEqual(["npm ci"]);
     init(root);
     expect(loadConfig(root).headless.setup).toEqual(["npm ci"]);
@@ -93,13 +93,13 @@ describe("init", () => {
 describe("agentcrew eval", { timeout: 60_000 }, () => {
   function projectWithTask(): string {
     const root = makeProject();
-    mkdirSync(join(root, "evals/golden"), { recursive: true });
-    writeFileSync(join(root, "evals/golden/add-work.md"), TASK);
-    writeFileSync(join(root, "team/lessons.md"), "## Active\n- [2026-12-01] Committed lesson\n");
+    mkdirSync(join(root, ".crew/evals/golden"), { recursive: true });
+    put(root, ".crew/evals/golden/add-work.md", TASK);
+    put(root, ".crew/team/lessons.md", "## Active\n- [2026-12-01] Committed lesson\n");
     git(root, "add", "-A");
     git(root, "commit", "-qm", "task");
     // Uncommitted team change: the eval must use the current team, not the committed one.
-    writeFileSync(join(root, "team/lessons.md"), "## Active\n- [2026-12-02] Current lesson\n");
+    put(root, ".crew/team/lessons.md", "## Active\n- [2026-12-02] Current lesson\n");
     return root;
   }
 
@@ -139,9 +139,9 @@ describe("agentcrew eval", { timeout: 60_000 }, () => {
     expect(cli.prompt("codex")).toContain("+export const work = 1;");
 
     // Recorded, and the worktree is gone.
-    const report = JSON.parse(read(root, "evals/results/2026-12-02T10-00-00-baseline.json"));
+    const report = JSON.parse(read(root, ".crew/evals/results/2026-12-02T10-00-00-baseline.json"));
     expect(report.tasks[0].items[1]).toMatchObject({ n: 2, pass: false, evidence: "no test" });
-    expect(read(root, "team/scoreboard.md")).toContain("| 2026-W49 · baseline | 5/10 (1/1) | — | 0.2k tok + 1.0k cached · ~$0.50 API | 0 | +0 / −0 |");
+    expect(read(root, ".crew/team/scoreboard.md")).toContain("| 2026-W49 · baseline | 5/10 (1/1) | — | 0.2k tok + 1.0k cached · ~$0.50 API | 0 | +0 / −0 |");
     expect(existsSync(agent.cwd)).toBe(false);
     const worktrees = spawnSync("git", ["worktree", "list"], { cwd: root, encoding: "utf8" }).stdout.trim().split("\n");
     expect(worktrees).toHaveLength(1);
@@ -182,34 +182,34 @@ describe("agentcrew eval", { timeout: 60_000 }, () => {
     expect(existsSync(join(run.tasks[0]!.worktree!, "work.js"))).toBe(true);
     rmSync(dirname(run.tasks[0]!.worktree!), { recursive: true, force: true, maxRetries: 3 });
 
-    writeFileSync(join(root, "crew.config.yaml"), `${read(root, "crew.config.yaml").replace(/^headless:\n {2}setup: .*$/m, 'headless:\n  setup: [\'node -e "process.exit(4)"\']')}`);
+    put(root, ".crew/config.yaml", `${read(root, ".crew/config.yaml").replace(/^headless:\n {2}setup: .*$/m, 'headless:\n  setup: [\'node -e "process.exit(4)"\']')}`);
     run = await runEval(root, loadConfig(root), { now, hooksCommand: "node x.js" });
     expect(run.id).toBe("2026-12-02T10-00-00-2");
     expect(run.tasks[0]).toMatchObject({ status: "setup-error" });
     expect(run.tasks[0]!.error).toContain("exit code 4");
-    expect(readdirSync(join(root, "evals/results"))).toHaveLength(2);
+    expect(readdirSync(join(root, ".crew/evals/results"))).toHaveLength(2);
   });
 
   it("saves the report after every task", async () => {
     const root = projectWithTask();
-    writeFileSync(join(root, "evals/golden/second.md"), TASK);
+    put(root, ".crew/evals/golden/second.md", TASK);
     fakeClis();
     const saved: number[] = [];
     await runEval(root, loadConfig(root), {
       hooksCommand: "node x.js",
       onProgress: (l) => {
         if (!l.startsWith("[2/2]")) return;
-        const dir = join(root, "evals/results");
+        const dir = join(root, ".crew/evals/results");
         for (const f of readdirSync(dir).filter((x) => x.endsWith(".json"))) saved.push(JSON.parse(readFileSync(join(dir, f), "utf8")).tasks.length);
       },
     });
     expect(saved).toEqual([1]);
-    expect(readdirSync(join(root, "evals/results"))).toHaveLength(1);
+    expect(readdirSync(join(root, ".crew/evals/results"))).toHaveLength(1);
   });
 
   it("runs tasks at the same time on request, and reports them in order", async () => {
     const root = projectWithTask();
-    for (const n of ["b", "c"]) writeFileSync(join(root, `evals/golden/${n}.md`), TASK);
+    for (const n of ["b", "c"]) put(root, `.crew/evals/golden/${n}.md`, TASK);
     fakeClis();
     vi.stubEnv("FAKE_AGENT_WRITE", "work.js");
     answer({ items: [{ n: 1, pass: true, evidence: "x" }, { n: 2, pass: true, evidence: "x" }], note: "ok" });
@@ -237,7 +237,7 @@ describe("agentcrew eval", { timeout: 60_000 }, () => {
 
   it("gives the exam a copy without history, where neither the checklists nor the solution can be found", () => {
     const root = projectWithTask();
-    writeFileSync(join(root, "solution.js"), "export const work = 2;\n");
+    put(root, "solution.js", "export const work = 2;\n");
     git(root, "add", "-A");
     git(root, "commit", "-qm", "the real solution");
     const wt = createTeamWorktree(root, loadConfig(root), { base: "HEAD~1", hooksCommand: "node x.js", purpose: "eval" });
@@ -257,7 +257,7 @@ describe("agentcrew eval", { timeout: 60_000 }, () => {
     expect(run.tasks[0]).toMatchObject({ proofs_ok: false, score: 6.7 });
     expect(run.tasks[0]!.items!.at(-1)).toMatchObject({ n: 3, pass: false, item: "The proof commands pass" });
 
-    writeFileSync(join(root, "evals/golden/add-work.md"), TASK.replace("timeout_min: 5", "timeout_min: 5\nproof: [node --version]"));
+    put(root, ".crew/evals/golden/add-work.md", TASK.replace("timeout_min: 5", "timeout_min: 5\nproof: [node --version]"));
     run = await runEval(root, loadConfig(root), { hooksCommand: "node x.js" });
     expect(run.tasks[0]).toMatchObject({ proofs_ok: true, score: 10 });
   });

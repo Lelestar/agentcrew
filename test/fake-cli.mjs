@@ -20,10 +20,10 @@ const rule = rules.find(
 );
 if (log) {
   writeFileSync(join(log, `${key}-prompt.txt`), prompt);
-  const seen = { evals: existsSync("evals/golden"), lessons: existsSync("team/lessons.md") ? readFileSync("team/lessons.md", "utf8") : null };
+  const seen = { evals: existsSync(".crew/evals/golden"), hooks: existsSync(".claude/settings.local.json") ? "local" : existsSync(".claude/settings.json") ? "shared" : null, lessons: existsSync(".crew/team/lessons.md") ? readFileSync(".crew/team/lessons.md", "utf8") : null };
   writeFileSync(join(log, `${key}-call.json`), JSON.stringify({ args, nested: process.env.AGENTCREW_NESTED ?? null, cwd: process.cwd(), seen }));
   appendFileSync(join(log, "calls.txt"), `${key}\n`);
-  appendFileSync(join(log, "calls.jsonl"), `${JSON.stringify({ key, rule: rule?.match ?? null, cwd: process.cwd(), prompt })}\n`);
+  appendFileSync(join(log, "calls.jsonl"), `${JSON.stringify({ key, rule: rule?.match ?? null, cwd: process.cwd(), prompt, seen })}\n`);
 }
 if (process.env.FAKE_EXIT) {
   process.stderr.write("fake failure: not logged in\n");

@@ -1,6 +1,6 @@
 # Configuration
 
-Everything lives in `crew.config.yaml`. Every field is documented in [`schema.json`](../schema.json). With the `# yaml-language-server` line that `init` puts at the top of the file, VS Code (YAML extension) gives you completion and validation.
+Everything lives in `.crew/config.yaml`. Every field is documented in [`schema.json`](../schema.json). With the `# yaml-language-server` line that `init` puts at the top of the file, VS Code (YAML extension) gives you completion and validation.
 
 ## Models and roles
 
@@ -18,7 +18,7 @@ roles:
   critic: { model: strong, access: readonly, harness: other }   # other = a different provider than the one that wrote the code
 ```
 
-Each role's prompt is `.crew/roles/<role>.md`. With `harness: other`, the critic subagent of each harness becomes a thin wrapper around `agentcrew review --via <other provider>`. For other roles, `harness: other` is only recorded in `AGENTS.md`.
+Each role's prompt comes with agentcrew; your own `.crew/roles/<role>.md` replaces it (copy the original from `node_modules/agentcrew/templates/crew/roles/`). With `harness: other`, the critic subagent of each harness becomes a thin wrapper around `agentcrew review --via <other provider>`. For other roles, `harness: other` is only recorded in `AGENTS.md`.
 
 ## Proof commands
 
@@ -38,7 +38,8 @@ The proofs decide whether work is done: the stop hook, `review` and `eval` all r
 | `hooks.command_windows` | `command` with `npx` → `npx.cmd` | What Codex runs on Windows. See [harness notes](harnesses.md#codex-on-windows). |
 | `hooks.verify_before_stop` | 3 attempts | `max_attempts`, `timeout_s`, `only_when_dirty`. Proofs are not re-run when nothing changed since the last green run. |
 | `hooks.log_failures.heuristic` | `true` | On Codex, detect failed commands from their output. See [harness notes](harnesses.md#codex). |
-| `guardrails.protected_paths` | `evals/**`, `team/runs/**`, `.env*`… | Globs agents may not edit. |
+| `local` | `false` | Keep agentcrew out of git: see [local mode](usage.md#without-committing-anything-local-mode). `init --local` sets it. |
+| `guardrails.protected_paths` | `.crew/evals/**`, `.crew/team/runs/**`, `.env*`… | Globs agents may not edit. |
 | `guardrails.blocked_commands` | `git push`… | Plain text matches a substring; `/regex/flags` is a regex. |
 | `memory` | | `max_active_lessons`, `max_new_per_run`, `retire_after_days`. |
 | `review` | | `role` (default `critic`), `run_proofs`, `timeout_s`, `max_diff_kb`. |

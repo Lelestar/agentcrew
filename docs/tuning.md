@@ -3,7 +3,7 @@
 The third loop of [the method](https://x.com/N01ennn/status/2126759995866014141). Once a week, the team proposes **one** change to itself. The change is tested against the current team on the golden-task exam, and kept only if it makes the team better without making it much more expensive.
 
 ```sh
-agentcrew propose            # one proposal in team/proposals/, not applied
+agentcrew propose            # one proposal in .crew/team/proposals/, not applied
                              # you read it, then one of:
 agentcrew tune               # A/B exam: current team vs the proposal; keeps it or drops it
 agentcrew propose --reject   # turn it down, no exam
@@ -21,10 +21,10 @@ The proposer works from evidence (by default the lead role, see `loops.tuning.ro
 It also reads the current team files: the config, the role prompts, the skills and the lessons. It works in a copy of the project without the exam. From all this it writes one change, with the problem it addresses and the number it should move.
 
 A proposal may change only team files:
-- `crew.config.yaml`: models, efforts, roles, parallelism, budgets;
+- `.crew/config.yaml`: models, efforts, roles, parallelism, budgets;
 - `.crew/roles/*.md`;
 - `.crew/skills/`;
-- `team/lessons.md`.
+- `.crew/team/lessons.md`.
 
 It may never change the exam or its safety net:
 - golden tasks, the grader with its prompt and model, proof commands;
@@ -33,9 +33,9 @@ It may never change the exam or its safety net:
 
 agentcrew checks this and refuses such a proposal.
 
-The proposal goes to `team/proposals/<date>-<title>.md`, with the diff. Nothing is applied. `propose` refuses to write another one while a proposal is untested, or while a kept one is less than `loops.tuning.min_days_between` days old (7). That is the article's "one change per week". `--force` overrides it.
+The proposal goes to `.crew/team/proposals/<date>-<title>.md`, with the diff. Nothing is applied. `propose` refuses to write another one while a proposal is untested, or while a kept one is less than `loops.tuning.min_days_between` days old (7). That is the article's "one change per week". `--force` overrides it.
 
-To try an idea of your own, edit the team files and compare two exams: `eval` uses the current team, committed or not. Run `agentcrew eval --label before`, make the change, run `agentcrew eval --label after`, then compare the two rows in `team/scoreboard.md`.
+To try an idea of your own, edit the team files and compare two exams: `eval` uses the current team, committed or not. Run `agentcrew eval --label before`, make the change, run `agentcrew eval --label after`, then compare the two rows in `.crew/team/scoreboard.md`.
 
 ## `agentcrew tune`
 
@@ -62,7 +62,7 @@ prices:   # USD per million tokens
   <codex-model-id>: { input: 1.25, cached: 0.125, output: 10 }   # example numbers
 ```
 
-A kept proposal is merged into your working tree, the native files are synced, and `team/changelog.md` gets a line with the scores and how to revert it. Nothing is committed: review `git diff`, then commit. You keep the merge. `agentcrew revert <proposal>` takes it out again, also after a commit. A dropped proposal changes nothing but is noted in the changelog. Both sides get a row in `team/scoreboard.md`, and the proposal file gets the A/B result.
+A kept proposal is merged into your working tree, the native files are synced, and `.crew/team/changelog.md` gets a line with the scores and how to revert it. Nothing is committed: review `git diff`, then commit. You keep the merge. `agentcrew revert <proposal>` takes it out again, also after a commit. A dropped proposal changes nothing but is noted in the changelog. Both sides get a row in `.crew/team/scoreboard.md`, and the proposal file gets the A/B result.
 
 Use `--runner` (or `loops.tuning.runner: true`) when the change is about workers, briefs or the critic. A plain exam runs only the lead session.
 
@@ -76,7 +76,7 @@ A tune costs two full exams per repeat. With 10 golden tasks and the whole graph
 
 ## The weekly read
 
-`agentcrew weekly` prints a few lines: exam score, rounds and cost next to an earlier week, reviews, the weakest role, the kept change that helped most, the lessons not relevant for 30 days, and the next step. It only reads the files in `team/` and calls no model.
+`agentcrew weekly` prints a few lines: exam score, rounds and cost next to an earlier week, reviews, the weakest role, the kept change that helped most, the lessons not relevant for 30 days, and the next step. It only reads the files in `.crew/team/` and calls no model.
 
 ## Scheduling
 

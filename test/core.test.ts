@@ -6,7 +6,7 @@ import { matchesGlob } from "../src/core/glob.js";
 import { parseLessons, recentLessons } from "../src/core/memory.js";
 import { resolveProofCommand, runProofs } from "../src/core/proof.js";
 import { renderTemplate } from "../src/core/roles.js";
-import { tempDir } from "./helpers.js";
+import { tempDir, put } from "./helpers.js";
 
 describe("config", () => {
   it("fills every default from a minimal file", () => {
@@ -15,8 +15,8 @@ describe("config", () => {
     expect(Object.keys(cfg.roles)).toEqual(["router", "lead", "worker", "critic", "scribe", "grader"]);
     expect(cfg.run).toMatchObject({ timeout_min: 60, max_briefs: 5, close: true, branch_prefix: "crew/" });
     expect(cfg.hooks.verify_before_stop).toMatchObject({ enabled: true, max_attempts: 3, timeout_s: 300 });
-    expect(cfg.memory.dir).toBe("team");
-    expect(cfg.guardrails.protected_paths).toContain("evals/**");
+    expect(cfg.memory.dir).toBe(".crew/team");
+    expect(cfg.guardrails.protected_paths).toContain(".crew/evals/**");
   });
 
   it("applies nested defaults when a section is partially given", () => {
@@ -58,8 +58,8 @@ describe("glob", () => {
     ["src/evals/a.md", "evals/**", false],
     [".env", ".env*", true],
     ["app/.env.local", ".env*", true],
-    ["team/scoreboard.md", "team/scoreboard.md", true],
-    ["team/lessons.md", "team/scoreboard.md", false],
+    [".crew/team/scoreboard.md", ".crew/team/scoreboard.md", true],
+    [".crew/team/lessons.md", ".crew/team/scoreboard.md", false],
     ["src/a/b/c.test.ts", "src/**/*.test.ts", true],
     ["src/c.test.ts", "src/**/*.test.ts", true],
     ["src/a/b.tsx", "src/**/*.{ts,tsx}", true],
@@ -118,7 +118,7 @@ describe("proof", () => {
   it("does not wait for a program the command left in the background", async () => {
     const cwd = tempDir();
     const child = "require('child_process').spawn(process.execPath,['-e','setTimeout(()=>{},9000)'],{stdio:'inherit'}).unref();process.exit(0)";
-    writeFileSync(join(cwd, "bg.js"), child);
+    put(cwd, "bg.js", child);
     const started = Date.now();
     const [r] = await runProofs(["node bg.js"], { cwd, budgetMs: 20_000, tailLines: 5 });
     expect(r).toMatchObject({ ok: true, timedOut: false });

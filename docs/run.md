@@ -42,18 +42,24 @@ agentcrew run "…" --harness codex             # lead on Codex
 
 ## The result
 
-The team never works in your checkout. Everything happens in throwaway worktrees outside the project, starting from `HEAD`: uncommitted changes are not part of the run, and the report says so.
+The team never works in your checkout. It works in throwaway copies outside the project that start from **your files as they are**: uncommitted changes and new files are included, ignored files are not. Do not edit the same files while it runs.
 
-The result is **one commit on a new branch**, `crew/<run id>`, on top of the commit the run started from. Review it and merge it yourself:
+When the critic accepts, the team's work is **applied to your files, not committed**, like the work of an agent in the chat. Review it with `git status` and `git diff`, then commit it yourself. Your own uncommitted changes stay where they were.
+
+The work is also kept as one commit under `refs/crew/<run id>` (the last 20 runs; `git log refs/crew/<run id>` shows it). It goes on a branch `crew/<run id>` instead of your files when:
+
+- the run does not end with an ACCEPT: the commit title then starts with `WIP:`;
+- your files changed during the run in the same places;
+- you asked for it: `agentcrew run --branch`.
+
+The run prints how to see it and take it:
 
 ```sh
-git diff HEAD...crew/20261202-1500-add-a-json-flag
-git merge crew/20261202-1500-add-a-json-flag
+git diff <start> crew/20261202-1500-add-a-json-flag
+git cherry-pick crew/20261202-1500-add-a-json-flag   # after committing your own changes, if you had any
 ```
 
-When the run does not end with an ACCEPT, the branch still holds the work so far, with a commit title starting with `WIP:`.
-
-Each run writes `team/runs/<run id>.json`. It holds the route, the briefs, what each worker changed, every review, every agent run with its tokens, and the scribe's result.
+Each run writes `.crew/team/runs/<run id>.json`. It holds the route, the briefs, what each worker changed, every review, every agent run with its tokens, and the scribe's result.
 
 Exit code: 0 for accepted, answered or planned; 1 when it is over to you (still rejected, budget used up, nothing changed); 2 when the run could not run.
 

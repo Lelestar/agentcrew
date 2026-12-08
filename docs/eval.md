@@ -4,7 +4,7 @@ The exam tells you whether the team gets better or worse as its lessons and conf
 
 ## Writing golden tasks
 
-A golden task is a real past task of your project, with a checklist a grader can verify. It is one markdown file in `evals/golden/`:
+A golden task is a real past task of your project, with a checklist a grader can verify. It is one markdown file in `.crew/evals/golden/`:
 
 ```markdown
 ---
@@ -55,7 +55,7 @@ For each task, `eval`:
 
 ## Results
 
-Each run writes `evals/results/<run>.json` with every task's status, checklist items, evidence and usage, and adds a row to `team/scoreboard.md`:
+Each run writes `.crew/evals/results/<run>.json` with every task's status, checklist items, evidence and usage, and adds a row to `.crew/team/scoreboard.md`:
 
 | Column | Meaning |
 |---|---|
@@ -63,7 +63,7 @@ Each run writes `evals/results/<run>.json` with every task's status, checklist i
 | Rounds to ACCEPT | REJECTs before the first ACCEPT of the team's own critic, or all of them if it never accepted. |
 | Cost / task | Tokens and, for Claude Code, an API-price estimate. See below. |
 | Human corrections | Over the past 7 days: lessons you added with `agentcrew lessons add`, plus team runs handed back to you (`needs-human` or out of budget). |
-| Lessons +/- | Lessons added and retired over the past 7 days, from `team/changelog.md`. |
+| Lessons +/- | Lessons added and retired over the past 7 days, from `.crew/team/changelog.md`. |
 
 ### What "cost" means
 

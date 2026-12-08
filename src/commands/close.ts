@@ -77,7 +77,7 @@ export function closePrompt(rolePrompt: string, ctx: { active: string[]; ledger:
 export async function close(root: string, cfg: Config, opts: CloseOptions = {}): Promise<CloseReport> {
   const now = opts.now ?? new Date();
   const roleName = cfg.close.role;
-  if (!cfg.roles[roleName]?.enabled) throw new ConfigError(`close.role is '${roleName}' but crew.config.yaml has no enabled role with that name.`);
+  if (!cfg.roles[roleName]?.enabled) throw new ConfigError(`close.role is '${roleName}' but the config has no enabled role with that name.`);
   const pendingFrom = openSince(root, cfg, now);
   const sinceInput = opts.since ?? pendingFrom;
   const sinceMs = Date.parse(sinceInput);

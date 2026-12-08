@@ -91,7 +91,7 @@ export function missingCli(cfg: Config, harness: HarnessId): string | undefined 
   const adapter = getAdapter(harness);
   const bin = resolveBinary(adapter, cfg);
   if (findExecutable(bin.command)) return undefined;
-  return `${adapter.displayName} CLI not found ('${bin.command}' from ${bin.source}). Install it, or set binaries.${harness} in crew.config.yaml or ${adapter.cli.envVar}.`;
+  return `${adapter.displayName} CLI not found ('${bin.command}' from ${bin.source}). Install it, or set binaries.${harness} in .crew/config.yaml or ${adapter.cli.envVar}.`;
 }
 
 export function addUsage(total: Usage, u: Usage | undefined): void {

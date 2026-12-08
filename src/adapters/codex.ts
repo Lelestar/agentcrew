@@ -133,7 +133,7 @@ export const codex: HarnessAdapter = {
   cli: { command: "codex", versionArgs: ["--version"], envVar: "AGENTCREW_CODEX_BIN" },
   hooksFile: ".codex/hooks.json",
 
-  plan(ir, cfg, read) {
+  plan(ir, cfg, read, _layout) {
     const files: PlannedFile[] = [];
     for (const role of ir.roles.filter((r) => r.mode === "subagent")) {
       files.push({ path: `.codex/agents/${role.name}.toml`, content: agentToml(role, cfg), ownership: "owned" });
@@ -146,7 +146,7 @@ export const codex: HarnessAdapter = {
     const hooksPath = ".codex/hooks.json";
     const doc = parseJsonObject(read(hooksPath), hooksPath);
     const hooks = mergeHookTable(doc.hooks, hookTable(cfg));
-    const next: Record<string, unknown> = { description: doc.description ?? "Hooks managed by agentcrew (crew.config.yaml).", ...doc, hooks };
+    const next: Record<string, unknown> = { description: doc.description ?? "Hooks managed by agentcrew (.crew/config.yaml).", ...doc, hooks };
     files.push({ path: hooksPath, content: `${JSON.stringify(next, null, 2)}\n`, ownership: "merged" });
     return files;
   },

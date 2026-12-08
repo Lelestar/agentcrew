@@ -6,16 +6,36 @@ agentcrew has no AI of its own. It turns Claude Code and Codex into a team: role
 
 ```sh
 npm i -D github:Lelestar/agentcrew   # not on npm yet
-npx agentcrew init                    # crew.config.yaml, .crew/, team/, evals/
+npx agentcrew init                    # .crew/config.yaml
 npx agentcrew sync                    # the native files of Claude Code and Codex
 npx agentcrew doctor --proof          # checks everything, runs the tests once
 ```
 
-- Check `proof` in `crew.config.yaml`: the commands that prove the work is done (`npm test`…). Agents cannot say "done" while they fail.
+- Check `proof` in `.crew/config.yaml`: the commands that prove the work is done (`npm test`…). Agents cannot say "done" while they fail.
 - In Codex, trust the project and approve the hooks with `/hooks`. Until then, the rules do not apply there.
-- Commit the generated files.
+- Commit `.crew/` and the generated files: the team is then the same for everyone who clones the project.
 
-On Windows, if PowerShell refuses `npm` or `npx`, write `npm.cmd` and `npx.cmd`.
+The project gets one folder of its own, `.crew/`: the config, the team memory (`.crew/team/`, created as the team learns) and the exam (`.crew/evals/`). Roles and skills come with agentcrew; to change one, put your own version in `.crew/roles/` or `.crew/skills/`. The rest goes where Claude Code and Codex look for it: `.claude/`, `.codex/`, `.agents/` and `AGENTS.md`.
+
+### Without committing anything: local mode
+
+To try agentcrew on a project, or use it alone on a shared one, keep it out of git:
+
+```sh
+npm i -g github:Lelestar/agentcrew   # global: nothing goes into the project's package.json
+agentcrew init --local
+agentcrew sync
+```
+
+- agentcrew's files are listed in `.git/info/exclude`, git's ignore list for your copy only: `git status` stays clean.
+- Files the project already commits are left alone. If it has an `AGENTS.md`, Codex reads `AGENTS.override.md` instead: a copy of it with the team contract on top, which `sync` refreshes. Claude Code gets its hooks from `.claude/settings.local.json`, and its instructions from `.claude/CLAUDE.md`, or `CLAUDE.local.md` when the project commits that one.
+- Hooks and agents call the agentcrew installed on your machine, by its path.
+
+To share the team later, remove `local: true` from `.crew/config.yaml`, run `agentcrew sync`, and commit.
+
+On Windows, if PowerShell refuses `npm` or `npx` ("running scripts is disabled"), write `npm.cmd`, `npx.cmd` and `agentcrew.cmd`.
+
+A project set up by agentcrew 0.12 or earlier: run `agentcrew init` once. It moves the config, `team/` and `evals/` into `.crew/`, and deletes the copies of built-in roles and skills you never edited.
 
 ## Every day: in Claude Code or Codex
 

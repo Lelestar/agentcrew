@@ -150,7 +150,8 @@ export function readJsonl<T>(path: string): T[] {
 
 export function appendChangelog(root: string, memoryDir: string, line: string): void {
   const p = changelogPath(root, memoryDir);
-  const text = readText(p) ?? "# Team changelog\n";
+  const text = readText(p) ?? "# Team changelog\n\n<!-- One line per change to the team (roles, prompts, lessons, config), with how to revert it. -->\n";
+  mkdirSync(dirname(p), { recursive: true });
   writeFileSync(p, `${text.replace(/\s*$/, "")}\n- ${line}\n`, "utf8");
 }
 

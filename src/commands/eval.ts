@@ -1,5 +1,5 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { z } from "zod";
 import type { Usage } from "../adapters/types.js";
 import { type Config, ConfigError, HARNESS_IDS, type HarnessId, loadConfig, resolveRoleHarness, roleMode } from "../core/config.js";
@@ -359,7 +359,7 @@ export function scoreboardRow(run: EvalRun, churn: { added: number; retired: num
 /** Appends a row to the scoreboard table (creating the table if the file has none). */
 export function appendScoreboardRow(markdown: string | undefined, row: string): string {
   const header = "| Week | Exam score | Rounds to ACCEPT | Cost / task | Human corrections | Lessons +/- |\n|------|-----------:|-----------------:|------------:|------------------:|------------:|";
-  const text = (markdown ?? "# Scoreboard\n").replace(/\r\n/g, "\n").replace(/\s*$/, "\n");
+  const text = (markdown ?? "# Scoreboard\n\n<!-- Written by `agentcrew eval`. Agents must not edit this file. -->\n").replace(/\r\n/g, "\n").replace(/\s*$/, "\n");
   const lines = text.split("\n");
   let last = -1;
   lines.forEach((l, i) => {
@@ -380,7 +380,7 @@ export async function runEval(root: string, cfg: Config, opts: EvalOptions = {})
     if (unknown.length) throw new ConfigError(`Unknown golden task(s): ${unknown.join(", ")} (see '${cfg.eval.dir}/').`);
     tasks = tasks.filter((t) => opts.tasks!.includes(t.name));
   }
-  if (!tasks.length) throw new ConfigError(`No golden tasks in ${cfg.eval.dir}/. Write some first (skill: write-golden-task).`);
+  if (!tasks.length) throw new ConfigError(`No golden tasks in ${cfg.eval.dir}/. Ask for one in the chat (skill write-golden-task), see docs/eval.md.`);
 
   const now = opts.now ?? new Date();
   const stem = `${now.toISOString().slice(0, 19).replace(/:/g, "-")}${opts.label ? `-${opts.label.replace(/[^\w.-]+/g, "_")}` : ""}`;
@@ -423,6 +423,7 @@ export function addScoreboardRow(root: string, cfg: Config, run: EvalRun): void 
   const changelog = readText(changelogPath(root, cfg.memory.dir)) ?? "";
   const when = new Date(run.date);
   const row = scoreboardRow(run, lessonChurn(changelog, when), humanCorrections(changelog, readRuns(root, cfg), when));
+  mkdirSync(dirname(board), { recursive: true });
   writeFileSync(board, appendScoreboardRow(readText(board), row));
 }
 
@@ -449,7 +450,7 @@ export function formatEval(run: EvalRun, cfg: Config): string {
 }
 
 export function formatTaskList(tasks: GoldenTask[], cfg: Config): string {
-  if (!tasks.length) return `No golden tasks in ${cfg.eval.dir}/.`;
+  if (!tasks.length) return `No golden tasks in ${cfg.eval.dir}/ yet: ask for one in the chat (skill write-golden-task).`;
   return tasks
     .map((t) => {
       const meta = [`${t.checklist.length} item(s)`, t.base ? `base ${t.base}` : "", t.timeoutMin ? `${t.timeoutMin} min` : ""].filter(Boolean).join(", ");

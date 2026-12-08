@@ -35,6 +35,11 @@
         "codex"
       ]
     },
+    "local": {
+      "default": false,
+      "description": "Keep agentcrew out of git: its files are listed in .git/info/exclude, and files the project already commits are left alone (CLAUDE.local.md, .claude/settings.local.json, AGENTS.override.md).",
+      "type": "boolean"
+    },
     "models": {
       "default": {
         "strong": {
@@ -380,7 +385,7 @@
       "type": "object",
       "properties": {
         "dir": {
-          "default": "team",
+          "default": ".crew/team",
           "type": "string"
         },
         "max_active_lessons": {
@@ -568,12 +573,12 @@
       "type": "object",
       "properties": {
         "dir": {
-          "default": "evals/golden",
+          "default": ".crew/evals/golden",
           "description": "Folder of the golden tasks (one markdown file each; README.md and files starting with _ are skipped).",
           "type": "string"
         },
         "results_dir": {
-          "default": "evals/results",
+          "default": ".crew/evals/results",
           "description": "Where `agentcrew eval` writes one JSON report per run.",
           "type": "string"
         },
@@ -671,10 +676,10 @@
       "properties": {
         "protected_paths": {
           "default": [
-            "evals/**",
-            "team/scoreboard.md",
-            "team/runs/**",
-            "team/proposals/**",
+            ".crew/evals/**",
+            ".crew/team/scoreboard.md",
+            ".crew/team/runs/**",
+            ".crew/team/proposals/**",
             ".env*"
           ],
           "description": "Globs agents may not edit (enforced on edit tools; best effort).",

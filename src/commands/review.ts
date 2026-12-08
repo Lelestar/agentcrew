@@ -144,7 +144,7 @@ export function reviewPrompt(rolePrompt: string, ctx: { proofs: ProofResult[]; s
 export async function review(root: string, cfg: Config, opts: ReviewOptions = {}): Promise<ReviewReport> {
   const env = opts.env ?? process.env;
   const roleName = cfg.review.role;
-  if (!cfg.roles[roleName]?.enabled) throw new ConfigError(`review.role is '${roleName}' but crew.config.yaml has no enabled role with that name.`);
+  if (!cfg.roles[roleName]?.enabled) throw new ConfigError(`review.role is '${roleName}' but the config has no enabled role with that name.`);
   requireGitRepo(root, "agentcrew review (it reviews the uncommitted changes)");
 
   const diff = diffForReview(root, { base: opts.base, ignore: runtimePaths(cfg), maxBytes: cfg.review.max_diff_kb * 1024 });

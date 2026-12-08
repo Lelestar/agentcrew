@@ -83,7 +83,7 @@ describe("codex adapter", () => {
       roles: [{ name: "critic", description: 'Says "no"', prompt: "Line 1\nLine '2'", mode: "subagent", config: cfg.roles.critic!, model: { codex: "gpt-x" }, effort: "max" }],
       skills: [],
     };
-    const file = codex.plan(ir, cfg, () => undefined).find((f) => f.path === ".codex/agents/critic.toml")!;
+    const file = codex.plan(ir, cfg, () => undefined, { agents: "AGENTS.md", claude: ".claude/CLAUDE.md", claudeSettings: ".claude/settings.json" }).find((f) => f.path === ".codex/agents/critic.toml")!;
     const toml = parseToml(file.content) as Record<string, string>;
     expect(toml).toMatchObject({ name: "critic", description: 'Says "no"', model: "gpt-x", model_reasoning_effort: "xhigh" });
     expect(toml.developer_instructions).toContain("Line '2'");

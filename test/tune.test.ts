@@ -8,7 +8,7 @@ import { type AbSide, checkProposal, comparePairs, decide, listProposals, luckOf
 import { weekly } from "../src/commands/weekly.js";
 import { loadConfig } from "../src/core/config.js";
 import { priceUsage } from "../src/core/headless.js";
-import { cleanHarnessEnv, fakeClis, type FakeRule, git, makeProject, script } from "./helpers.js";
+import { cleanHarnessEnv, fakeClis, type FakeRule, git, makeProject, script, put } from "./helpers.js";
 
 const read = (root: string, p: string) => readFileSync(join(root, p), "utf8");
 const HOOKS = { hooksCommand: "node x.js" };
@@ -21,8 +21,8 @@ const SKILL = { path: ".crew/skills/magic/SKILL.md", content: "---\nname: magic\
 
 function projectWithExam(): string {
   const root = makeProject();
-  mkdirSync(join(root, "evals/golden"), { recursive: true });
-  writeFileSync(join(root, "evals/golden/add-work.md"), TASK);
+  mkdirSync(join(root, ".crew/evals/golden"), { recursive: true });
+  put(root, ".crew/evals/golden/add-work.md", TASK);
   git(root, "add", "-A");
   git(root, "commit", "-qm", "exam");
   return root;
@@ -40,24 +40,24 @@ describe("proposal rules", () => {
   it("allows team files only, and never a change to the exam", () => {
     const root = makeProject();
     const cfg = loadConfig(root);
-    const conf = read(root, "crew.config.yaml");
-    expect(checkProposal(root, cfg, [SKILL, { path: ".crew/roles/worker.md", content: "x" }, { path: "team/lessons.md", content: "x" }])).toEqual([]);
-    expect(checkProposal(root, cfg, [{ path: "evals/golden/a.md", content: "x" }, { path: "src/app.js", content: "x" }, { path: ".crew/roles/../../x.md", content: "x" }, { path: ".crew/roles/grader.md", content: "x" }])).toHaveLength(4);
+    const conf = read(root, ".crew/config.yaml");
+    expect(checkProposal(root, cfg, [SKILL, { path: ".crew/roles/worker.md", content: "x" }, { path: ".crew/team/lessons.md", content: "x" }])).toEqual([]);
+    expect(checkProposal(root, cfg, [{ path: ".crew/evals/golden/a.md", content: "x" }, { path: "src/app.js", content: "x" }, { path: ".crew/roles/../../x.md", content: "x" }, { path: ".crew/roles/grader.md", content: "x" }])).toHaveLength(4);
     // A proposal never widens what agents may do without a human.
-    expect(checkProposal(root, cfg, [{ path: "crew.config.yaml", content: conf.replace("headless:\n", "headless:\n  codex_sandbox: danger-full-access\n") }])[0]).toContain("changes the exam");
-    expect(checkProposal(root, cfg, [{ path: "crew.config.yaml", content: conf.replace("parallel: 3", "parallel: 2") }])).toEqual([]);
-    expect(checkProposal(root, cfg, [{ path: "crew.config.yaml", content: conf.replace("max_cost_increase: 0.1", "max_cost_increase: 5") }])[0]).toContain("changes the exam");
-    expect(checkProposal(root, cfg, [{ path: "crew.config.yaml", content: `${conf}\nproof: []\n`.replace(/^proof:\n(\s+- .*\n)+/m, "") }])[0]).toMatch(/changes the exam|Cannot parse|proof/);
+    expect(checkProposal(root, cfg, [{ path: ".crew/config.yaml", content: conf.replace("headless:\n", "headless:\n  codex_sandbox: danger-full-access\n") }])[0]).toContain("changes the exam");
+    expect(checkProposal(root, cfg, [{ path: ".crew/config.yaml", content: conf.replace("parallel: 3", "parallel: 2") }])).toEqual([]);
+    expect(checkProposal(root, cfg, [{ path: ".crew/config.yaml", content: conf.replace("max_cost_increase: 0.1", "max_cost_increase: 5") }])[0]).toContain("changes the exam");
+    expect(checkProposal(root, cfg, [{ path: ".crew/config.yaml", content: `${conf}\nproof: []\n`.replace(/^proof:\n(\s+- .*\n)+/m, "") }])[0]).toMatch(/changes the exam|Cannot parse|proof/);
   });
 
   it("freezes the grader's model and the critic's provider, not the team's models", () => {
     const root = makeProject();
     const cfg = loadConfig(root);
-    const conf = read(root, "crew.config.yaml");
+    const conf = read(root, ".crew/config.yaml");
     const check = (from: string | RegExp, to: string) => {
       const content = conf.replace(from, to);
       expect(content).not.toBe(conf);
-      return checkProposal(root, cfg, [{ path: "crew.config.yaml", content }]);
+      return checkProposal(root, cfg, [{ path: ".crew/config.yaml", content }]);
     };
     expect(check(/^( {2}strong:.*)claude-code: \w+/m, "$1claude-code: haiku")[0]).toContain("the grader or its model");
     expect(check(/^( {2}critic:.*)harness: other/m, "$1harness: same")[0]).toContain("the critic's provider");
@@ -141,9 +141,9 @@ describe("agentcrew propose + tune", { timeout: 180_000 }, () => {
       ...exam,
     ]);
     const cfg = loadConfig(root);
-    mkdirSync(join(root, "evals/results"), { recursive: true });
+    mkdirSync(join(root, ".crew/evals/results"), { recursive: true });
     const items = [{ n: 2, item: "SECRET ITEM", pass: false, evidence: "SECRET EVIDENCE", cause: "wrong" }];
-    writeFileSync(join(root, "evals/results/old.json"), JSON.stringify({ id: "old", tasks: [{ task: "add-work", status: "done", score: 5, items, note: "SECRET NOTE" }], summary: { tasks: 1, graded: 1, score: 5 } }));
+    put(root, ".crew/evals/results/old.json", JSON.stringify({ id: "old", tasks: [{ task: "add-work", status: "done", score: 5, items, note: "SECRET NOTE" }], summary: { tasks: 1, graded: 1, score: 5 } }));
     const p = await propose(root, cfg, { now: new Date("2026-12-07T06:00:00Z") });
     // It learns where points are lost, never the checklist, and works in a copy without the exam.
     expect(cli.prompt("claude")).toContain("add-work: 5, failed items 2 (wrong)");
@@ -153,8 +153,8 @@ describe("agentcrew propose + tune", { timeout: 180_000 }, () => {
     expect(p).toMatchObject({ status: "written", proposal: { id: "2026-12-07-add-a-magic-skill", status: "pending", files: [SKILL] } });
     expect(cli.prompt("claude")).toContain("## Scoreboard");
     expect(cli.prompt("claude")).toContain("## .crew/roles/lead.md");
-    expect(read(root, "team/proposals/2026-12-07-add-a-magic-skill.md")).toContain("+Export work = 2.");
-    expect(read(root, "team/proposals/2026-12-07-add-a-magic-skill.md")).toContain("should score higher: add-work");
+    expect(read(root, ".crew/team/proposals/2026-12-07-add-a-magic-skill.md")).toContain("+Export work = 2.");
+    expect(read(root, ".crew/team/proposals/2026-12-07-add-a-magic-skill.md")).toContain("should score higher: add-work");
     expect(existsSync(join(root, SKILL.path))).toBe(false);
 
     // One change at a time.
@@ -167,10 +167,10 @@ describe("agentcrew propose + tune", { timeout: 180_000 }, () => {
     expect(r.applied).toBe(true);
     expect(read(root, SKILL.path)).toBe(SKILL.content);
     expect(existsSync(join(root, ".claude/skills/magic/SKILL.md"))).toBe(true);
-    expect(read(root, "team/changelog.md")).toMatch(/tune: Add a magic skill\. The score went up \(5 → 10\).*Revert: agentcrew revert 2026-12-07-add-a-magic-skill/);
-    expect(read(root, "team/scoreboard.md")).toContain("| 2026-W50 · tune 2026-12-07-add-a-magic-skill: proposal (keep) | 10/10 (4/4)");
+    expect(read(root, ".crew/team/changelog.md")).toMatch(/tune: Add a magic skill\. The score went up \(5 → 10\).*Revert: agentcrew revert 2026-12-07-add-a-magic-skill/);
+    expect(read(root, ".crew/team/scoreboard.md")).toContain("| 2026-W50 · tune 2026-12-07-add-a-magic-skill: proposal (keep) | 10/10 (4/4)");
     expect(listProposals(root, cfg)[0]).toMatchObject({ status: "kept", applied: true });
-    expect(read(root, "team/proposals/2026-12-07-add-a-magic-skill.md")).toContain("Decision: **keep**");
+    expect(read(root, ".crew/team/proposals/2026-12-07-add-a-magic-skill.md")).toContain("Decision: **keep**");
 
     // A kept change settles for a week before the next proposal.
     expect((await propose(root, cfg, { now: new Date("2026-12-09T06:00:00Z") })).status).toBe("refused");
@@ -203,20 +203,19 @@ describe("agentcrew propose + tune", { timeout: 180_000 }, () => {
       status: "pending",
     };
     saveProposal(root, cfg, p);
-    const worker = read(root, ".crew/roles/worker.md");
     const r = await tune(root, cfg, { ...HOOKS, repeat: 4 });
     expect(r.ab).toMatchObject({ decision: "drop", reason: expect.stringContaining("did not go up (5 → 5") });
     expect(r.applied).toBe(false);
-    expect(read(root, ".crew/roles/worker.md")).toBe(worker);
+    expect(existsSync(join(root, ".crew/roles/worker.md"))).toBe(false); // still the built-in prompt
     expect(listProposals(root, cfg)[0]!.status).toBe("dropped");
-    expect(read(root, "team/changelog.md")).toContain("tune: Reword the worker. Dropped.");
+    expect(read(root, ".crew/team/changelog.md")).toContain("tune: Reword the worker. Dropped.");
   });
 
   it("merges a kept proposal with lessons added since, and revert keeps them too", async () => {
     const root = projectWithExam();
     fakeClis();
     const lessons = "## Active\n- [2026-12-01] Old rule\n\n## Retired\n";
-    writeFileSync(join(root, "team/lessons.md"), lessons);
+    put(root, ".crew/team/lessons.md", lessons);
     script(exam.map((r) => (r.if_file ? { ...r, if_file: ".claude/skills/magic/SKILL.md" } : r)));
     const cfg = loadConfig(root);
     saveProposal(root, cfg, {
@@ -227,18 +226,18 @@ describe("agentcrew propose + tune", { timeout: 180_000 }, () => {
       problem: "p",
       change: "c",
       expected: "e",
-      files: [SKILL, { path: "team/lessons.md", content: lessons.replace("Old rule", "Old rule\n- [2026-12-07] Proposed rule") }],
-      original: { [SKILL.path]: null, "team/lessons.md": lessons },
+      files: [SKILL, { path: ".crew/team/lessons.md", content: lessons.replace("Old rule", "Old rule\n- [2026-12-07] Proposed rule") }],
+      original: { [SKILL.path]: null, ".crew/team/lessons.md": lessons },
       proposer: { harness: "claude-code" },
       status: "pending",
     });
     addLesson(root, cfg, "Human rule", new Date("2026-12-08T00:00:00Z"));
     const r = await tune(root, cfg, { ...HOOKS, repeat: 4 });
     expect(r).toMatchObject({ applied: true, notes: [] });
-    for (const rule of ["Old rule", "Proposed rule", "Human rule"]) expect(read(root, "team/lessons.md")).toContain(rule);
+    for (const rule of ["Old rule", "Proposed rule", "Human rule"]) expect(read(root, ".crew/team/lessons.md")).toContain(rule);
     revert(root, cfg, "p1");
-    expect(read(root, "team/lessons.md")).not.toContain("Proposed rule");
-    for (const rule of ["Old rule", "Human rule"]) expect(read(root, "team/lessons.md")).toContain(rule);
+    expect(read(root, ".crew/team/lessons.md")).not.toContain("Proposed rule");
+    for (const rule of ["Old rule", "Human rule"]) expect(read(root, ".crew/team/lessons.md")).toContain(rule);
   });
 
   it("lets the human turn a proposal down before the exam, and schedules only the proposal", () => {
@@ -247,7 +246,7 @@ describe("agentcrew propose + tune", { timeout: 180_000 }, () => {
     saveProposal(root, cfg, { id: "p1", date: "2026-12-07T06:00:00Z", base: "HEAD", title: "T", problem: "p", change: "c", expected: "e", files: [SKILL], proposer: { harness: "codex" }, status: "pending" });
     rejectProposal(root, cfg);
     expect(listProposals(root, cfg)[0]!.status).toBe("rejected");
-    expect(read(root, "team/changelog.md")).toContain("Rejected by the human");
+    expect(read(root, ".crew/team/changelog.md")).toContain("Rejected by the human");
     expect(() => rejectProposal(root, cfg)).toThrow("No pending proposal");
     const lines = scheduleHint(root, cfg).split("\n").filter((l) => !l.startsWith("#"));
     expect(lines.join("\n")).toContain("agentcrew propose");
@@ -264,12 +263,12 @@ describe("agentcrew weekly", () => {
     expect(weekly(root, cfg, now)).toContain("Next: 'agentcrew eval'");
 
     const row = (week: string, score: string) => `| ${week} | ${score} | 0.5 | 45k tok | 0 | +0 / −0 |\n`;
-    writeFileSync(join(root, "team/scoreboard.md"), `| Week | Exam score | R | C | H | L |\n|--|--|--|--|--|--|\n${row("2026-W48", "7.5/10 (10/10)")}${row("2026-W50", "8.2/10 (10/10)")}${row("2026-W50 · tune p0: proposal (drop)", "1/10 (10/10)")}`);
+    put(root, ".crew/team/scoreboard.md", `| Week | Exam score | R | C | H | L |\n|--|--|--|--|--|--|\n${row("2026-W48", "7.5/10 (10/10)")}${row("2026-W50", "8.2/10 (10/10)")}${row("2026-W50 · tune p0: proposal (drop)", "1/10 (10/10)")}`);
     const review = (ts: string, verdict: string) => JSON.stringify({ ts, verdict, source: "model", reviewer: "codex", summary: "", issues: 0, lessons_relevant: [] });
-    writeFileSync(join(root, "team/reviews.jsonl"), `${review("2026-12-09T00:00:00Z", "REJECT")}\n${review("2026-12-08T00:00:00Z", "ACCEPT")}\n${review("2026-12-01T00:00:00Z", "ACCEPT")}\n`);
-    writeFileSync(join(root, "team/lessons.md"), "## Active\n- [2026-10-01] Old rule\n- [2026-12-05] New rule\n");
-    mkdirSync(join(root, "team/runs"), { recursive: true });
-    writeFileSync(join(root, "team/runs/r.json"), JSON.stringify({ date: "2026-12-09T00:00:00Z", steps: [{ role: "lead", ok: true }, { role: "worker", ok: true }, { role: "worker", ok: false }] }));
+    put(root, ".crew/team/reviews.jsonl", `${review("2026-12-09T00:00:00Z", "REJECT")}\n${review("2026-12-08T00:00:00Z", "ACCEPT")}\n${review("2026-12-01T00:00:00Z", "ACCEPT")}\n`);
+    put(root, ".crew/team/lessons.md", "## Active\n- [2026-10-01] Old rule\n- [2026-12-05] New rule\n");
+    mkdirSync(join(root, ".crew/team/runs"), { recursive: true });
+    put(root, ".crew/team/runs/r.json", JSON.stringify({ date: "2026-12-09T00:00:00Z", steps: [{ role: "lead", ok: true }, { role: "worker", ok: true }, { role: "worker", ok: false }] }));
     const ab = { date: "2026-11-01T00:00:00Z", baseline: { score: 5 }, proposal: { score: 8 } } as Proposal["ab"];
     saveProposal(root, cfg, { id: "p1", date: "2026-11-01T00:00:00Z", base: "HEAD", title: "Better briefs", problem: "p", change: "c", expected: "e", files: [], proposer: { harness: "codex" }, status: "kept", ab });
     expect(weekly(root, cfg, now).split("\n")).toEqual([
@@ -294,8 +293,8 @@ describe("agentcrew revert", () => {
     git(root, "commit", "-qm", "lessons");
     expect(formatHistory(root, cfg)).toContain("human-20261201-100000");
     revert(root, cfg, "human-20261201-100000");
-    expect(read(root, "team/lessons.md")).not.toContain("First rule");
-    expect(read(root, "team/lessons.md")).toContain("Second rule");
+    expect(read(root, ".crew/team/lessons.md")).not.toContain("First rule");
+    expect(read(root, ".crew/team/lessons.md")).toContain("Second rule");
     expect(() => revert(root, cfg, "human-20261201-100000")).toThrow("already reverted");
     expect(() => revert(root, cfg, "nope")).toThrow("No change 'nope'");
   });

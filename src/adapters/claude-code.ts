@@ -1,3 +1,4 @@
+import { posix } from "node:path";
 import { stringify as toYaml } from "yaml";
 import type { Config } from "../core/config.js";
 import type { RoleIR } from "../core/roles.js";
@@ -72,7 +73,7 @@ export const claudeCode: HarnessAdapter = {
   cli: { command: "claude", versionArgs: ["--version"], envVar: "AGENTCREW_CLAUDE_BIN" },
   hooksFile: ".claude/settings.json",
 
-  plan(ir, cfg, read) {
+  plan(ir, cfg, read, layout) {
     const files: PlannedFile[] = [];
     for (const role of ir.roles.filter((r) => r.mode === "subagent")) {
       files.push({ path: `.claude/agents/${role.name}.md`, content: agentFile(role, cfg), ownership: "owned" });
@@ -82,7 +83,7 @@ export const claudeCode: HarnessAdapter = {
         files.push({ path: `.claude/skills/${skill.name}/${rel}`, content, ownership: "owned" });
       }
     }
-    const settingsPath = ".claude/settings.json";
+    const settingsPath = layout.claudeSettings;
     const settings = parseJsonObject(read(settingsPath), settingsPath);
     const hooks = mergeHookTable(settings.hooks, hookTable(cfg));
     if (Object.keys(hooks).length) settings.hooks = hooks;
@@ -90,9 +91,11 @@ export const claudeCode: HarnessAdapter = {
     files.push({ path: settingsPath, content: `${JSON.stringify(settings, null, 2)}\n`, ownership: "merged" });
 
     // Claude Code reads AGENTS.md natively only when there is no CLAUDE.md; an explicit import works everywhere.
+    // It reads ./CLAUDE.md, .claude/CLAUDE.md and CLAUDE.local.md together, and imports are relative to the file.
+    const target = posix.relative(posix.dirname(layout.claude), layout.agents);
     files.push({
-      path: "CLAUDE.md",
-      content: upsertManagedBlock(read("CLAUDE.md"), "@AGENTS.md", "top"),
+      path: layout.claude,
+      content: upsertManagedBlock(read(layout.claude), `@${target}`, "top"),
       ownership: "merged",
     });
     return files;

@@ -1,11 +1,12 @@
+import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { ADAPTERS, resolveBinary } from "../adapters/index.js";
-import { type Config, loadConfig } from "../core/config.js";
+import { type Config, CONFIG_FILES, loadConfig } from "../core/config.js";
 import { readText } from "../core/fsutil.js";
 import { isGitRepo } from "../core/git.js";
 import { probe } from "../core/proc.js";
 import { runProofs } from "../core/proof.js";
-import { computeChanges, planAll } from "../generate/sync.js";
+import { computeChanges, planAll, projectLayout, trackedPaths } from "../generate/sync.js";
 
 export interface Check {
   status: "ok" | "warn" | "fail";
@@ -36,13 +37,13 @@ export function doctor(root: string): Check[] {
   let cfg: Config;
   try {
     cfg = loadConfig(root);
-    checks.push({ status: "ok", label: "crew.config valid" });
+    checks.push({ status: "ok", label: "config valid" });
   } catch (e) {
-    checks.push({ status: "fail", label: "crew.config", detail: (e as Error).message });
+    checks.push({ status: "fail", label: "config", detail: (e as Error).message });
     return checks;
   }
 
-  if (cfg.proof.length === 0) checks.push({ status: "warn", label: "no proof commands", detail: "the Stop hook has nothing to verify (crew.config.yaml → proof)" });
+  if (cfg.proof.length === 0) checks.push({ status: "warn", label: "no proof commands", detail: "the Stop hook has nothing to verify (.crew/config.yaml → proof)" });
 
   try {
     const all = computeChanges(root, planAll(root, cfg));
@@ -82,9 +83,21 @@ export function doctor(root: string): Check[] {
     for (const n of a.notes(cfg)) checks.push({ status: "warn", label: `${a.displayName}`, detail: n });
   }
 
+  const layout = projectLayout(root, cfg);
   if (cfg.harnesses.includes("claude-code")) {
-    const claudeMd = readText(join(root, "CLAUDE.md")) ?? "";
-    if (!/^@AGENTS\.md\s*$/m.test(claudeMd)) checks.push({ status: "warn", label: "CLAUDE.md does not import AGENTS.md", detail: "run 'agentcrew sync'" });
+    const claudeMd = readText(join(root, layout.claude)) ?? "";
+    if (!/^@(\.\.\/)?AGENTS(\.override)?\.md\s*$/m.test(claudeMd)) checks.push({ status: "warn", label: `${layout.claude} does not import the team contract`, detail: "run 'agentcrew sync'" });
+  }
+  if (CONFIG_FILES.slice(3).some((f) => existsSync(join(root, f)))) {
+    checks.push({ status: "warn", label: "layout of agentcrew 0.12 or earlier", detail: "run 'agentcrew init' to move the config, the team memory and the exam into .crew/" });
+  }
+  if (cfg.local) {
+    const seen = trackedPaths(root, planAll(root, cfg));
+    checks.push(
+      seen.length
+        ? { status: "warn", label: "local mode", detail: `the project commits ${seen.join(", ")}: agentcrew's changes to it show in git status` }
+        : { status: "ok", label: "local mode: agentcrew's files are out of git" },
+    );
   }
   return checks;
 }
