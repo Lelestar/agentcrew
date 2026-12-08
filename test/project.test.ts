@@ -8,7 +8,7 @@ import { humanCorrections, lessonChurn } from "../src/commands/eval.js";
 import { init } from "../src/commands/init.js";
 import { learnApply, learnBrief } from "../src/commands/learn.js";
 import { revert } from "../src/commands/revert.js";
-import { checkProofs } from "../src/commands/doctor.js";
+import { checkProofs, doctor } from "../src/commands/doctor.js";
 import { loadConfig, parseConfig } from "../src/core/config.js";
 import { parseLessons } from "../src/core/memory.js";
 import { splitFrontmatter } from "../src/core/roles.js";
@@ -120,6 +120,17 @@ describe("init + sync", () => {
     const run = (shell: string | boolean) => execSync(command, { cwd: join(root, "src/deep"), input: "{}", encoding: "utf8", ...(shell === true ? {} : { shell: shell as string }) }).trim();
     expect(run(true)).toBe("hook pre-tool --harness codex {}");
     if (process.platform === "win32") expect(run("powershell.exe")).toBe("hook pre-tool --harness codex {}");
+  });
+
+  it("checks the hook command as a shell runs it, quotes included", () => {
+    const root = makeProject();
+    put(root, "my tools/cli.js", "console.log('9.9.9');\n");
+    const cli = join(root, "my tools/cli.js").replace(/\\/g, "/");
+    const config = readFileSync(join(root, ".crew/config.yaml"), "utf8").replace(/^  command: .*$/m, `  command: 'node "${cli}"'`);
+    put(root, ".crew/config.yaml", config);
+    const check = doctor(root).find((c) => c.label.startsWith("hook command"));
+    expect(check).toMatchObject({ status: "ok" });
+    expect(check?.label).toContain("9.9.9");
   });
 
   it("runs the proofs once for doctor --proof", async () => {

@@ -3,7 +3,7 @@ import { ADAPTERS, resolveBinary } from "../adapters/index.js";
 import { type Config, loadConfig } from "../core/config.js";
 import { readText } from "../core/fsutil.js";
 import { isGitRepo } from "../core/git.js";
-import { probe } from "../core/proc.js";
+import { probe, probeShell } from "../core/proc.js";
 import { runProofs } from "../core/proof.js";
 import { computeChanges, planAll, projectLayout, trackedPaths } from "../generate/sync.js";
 
@@ -58,12 +58,17 @@ export function doctor(root: string): Check[] {
     checks.push({ status: "fail", label: "sync plan", detail: (e as Error).message });
   }
 
-  const hookBin = cfg.hooks.command.split(/\s+/);
-  const self = probe(hookBin[0]!, [...hookBin.slice(1), "--version"], root);
+  const self = probeShell(`${cfg.hooks.command} --version`, root);
   checks.push(
     self.ok
       ? { status: "ok", label: `hook command works: '${cfg.hooks.command}' → ${self.stdout}` }
-      : { status: "fail", label: `hook command fails: '${cfg.hooks.command}'`, detail: "install agentcrew in the project (npm i -D agentcrew) or globally and set hooks.command: agentcrew" },
+      : {
+          status: "fail",
+          label: `hook command fails: '${cfg.hooks.command}'`,
+          detail: cfg.local
+            ? "install agentcrew globally, then set hooks.command: agentcrew in .crew/config.yaml"
+            : "install agentcrew in the project (npm i -D agentcrew) or globally and set hooks.command: agentcrew",
+        },
   );
 
   for (const id of cfg.harnesses) {

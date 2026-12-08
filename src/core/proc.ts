@@ -96,6 +96,12 @@ export function probe(command: string, args: string[], cwd?: string): { ok: bool
   return { ok: r.status === 0, stdout: (r.stdout ?? "").trim(), stderr: (r.stderr ?? "").trim() };
 }
 
+/** Like probe, for a command line written for a shell (quotes included), as harnesses run hook commands. */
+export function probeShell(commandLine: string, cwd?: string): { ok: boolean; stdout: string; stderr: string } {
+  const r = spawnSync(commandLine, { cwd, encoding: "utf8", windowsHide: true, timeout: 30_000, shell: true });
+  return { ok: r.status === 0, stdout: (r.stdout ?? "").trim(), stderr: (r.stderr ?? "").trim() };
+}
+
 export function tailLines(text: string, n: number): string {
   const lines = text.replace(/\r\n/g, "\n").trimEnd().split("\n");
   return lines.slice(-n).join("\n");

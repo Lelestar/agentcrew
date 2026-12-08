@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.13.2
+
+- `doctor` checks the hook command the way Claude Code and Codex run it, through a shell. It reported the command of local mode (`node "<path>/cli.js"`) as failing, though the hooks worked.
+
 ## 0.13.1
 
 - `init` no longer moves projects of 0.12 or earlier into `.crew/`, and only `.crew/config.yaml` is read: set such a project up again.
